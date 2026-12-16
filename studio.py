@@ -1,0 +1,195 @@
+"""Turn a storyboard into an animated web page, subtitles and a check report (standard library only).
+
+  python studio.py examples/storyboard.json out/
+
+One storyboard holds every language. Subtitles, animation timing and the checks all read the same file.
+"""
+import json
+import math
+import re
+import sys
+from html import escape
+from pathlib import Path
+
+SIZES = {"16:9": (1280, 720), "9:16": (720, 1280)}
+SPEED = {"en": 15, "zh": 5}        # comfortable narration, characters per second
+READ_LIMIT = {"en": 20, "zh": 9}   # fastest subtitle speed allowed
+MARGIN = 60
+
+
+def duration(text, lang):
+    """Seconds for a narration line, with a short pause after it."""
+    return round(max(1.5, len(text) / SPEED[lang]) + .4, 2)
+
+
+def timeline(board, lang):
+    out, t = [], 0.0
+    for s in board["scenes"]:
+        d = s.get("seconds") or duration(s["say"][lang], lang)
+        out.append((round(t, 2), round(t + d, 2), s))
+        t += d
+    return out
+
+
+def stamp(t):
+    ms = round(t * 1000)
+    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+
+
+def srt(board, lang):
+    return "\n".join(f"{i}\n{stamp(a)} --> {stamp(b - .1)}\n{s['say'][lang]}\n" for i, (a, b, s) in enumerate(timeline(board, lang), 1))
+
+
+def width(text, size):
+    """Rough text width: full-width characters take one em, others a little over half."""
+    return sum(1.0 if ord(c) > 0x2E80 else .58 for c in text) * size
+
+
+def title_size(text, w, size=64):
+    return min(size, (w - 2 * MARGIN) / max(width(text, 1), 1))
+
+
+def check(board):
+    """Find problems before rendering. Returns a list of messages."""
+    out = []
+    for lang in board["languages"]:
+        if lang not in SPEED:
+            out.append(f"{lang}: unsupported language")
+            continue
+        for n, s in enumerate(board["scenes"], 1):
+            where = f"{lang} scene {n}"
+            if not s["say"].get(lang) or not s["title"].get(lang):
+                out.append(f"{where}: text is missing")
+                continue
+            length = s.get("seconds") or duration(s["say"][lang], lang)
+            if len(s["say"][lang]) / length > READ_LIMIT[lang]:
+                out.append(f"{where}: {len(s['say'][lang])} characters in {length:g} s is too fast to read")
+            for fmt in board["formats"]:
+                if title_size(s["title"][lang], SIZES[fmt][0]) < 34:
+                    out.append(f"{where}: the title is too long for {fmt}")
+            numbers = {x for v in s["title"].values() for x in re.findall(r"\d+(?:\.\d+)?", v)}
+            if s["visual"]["type"] == "bars" and not numbers <= {f"{v:g}" for _, v in s["visual"]["data"]}:
+                out.append(f"{where}: the title uses a number that is not in the chart")
+    return out
+
+
+def visual(v, w, h, lang):
+    """SVG for one scene. CSS classes animate it; every element is readable when motion is off."""
+    cx, cy, parts = w / 2, h * .52, []
+    if v["type"] == "bars":
+        data, top = v["data"], max(x for _, x in v["data"])
+        step = (w - 2 * MARGIN) / len(data)
+        for i, (name, value) in enumerate(data):
+            bh, x = h * .34 * value / top, MARGIN + i * step + step * .2
+            base = h * .72
+            parts.append(f'<rect class="grow" style="animation-delay:{.25 * i:.2f}s;transform-origin:0 {base:.0f}px" x="{x:.0f}" y="{base - bh:.0f}" width="{step * .6:.0f}" height="{bh:.0f}" rx="6"/>'
+                         f'<text x="{x + step * .3:.0f}" y="{base - bh - 16:.0f}" font-size="34">{value:g}</text>'
+                         f'<text x="{x + step * .3:.0f}" y="{base + 40:.0f}" font-size="28">{escape(name[lang])}</text>')
+    elif v["type"] == "steps":
+        n, tall = len(v["items"]), h > w
+        for i, item in enumerate(v["items"]):
+            x = cx if tall else MARGIN + (w - 2 * MARGIN) * (i + .5) / n
+            y = h * (.34 + .13 * i) if tall else cy
+            bw = w - 2 * MARGIN if tall else (w - 2 * MARGIN) / n - 24
+            parts.append(f'<g class="show" style="animation-delay:{.4 * i:.1f}s"><rect class="box" x="{x - bw / 2:.0f}" y="{y - 50:.0f}" width="{bw:.0f}" height="100" rx="12"/>'
+                         f'<text x="{x:.0f}" y="{y + 10:.0f}" font-size="{min(30, title_size(item[lang], bw + 2 * MARGIN - 24)):.0f}">{escape(item[lang])}</text></g>')
+    elif v["type"] == "orbit":
+        r = min(w, h) * .2
+        parts.append(f'<circle class="box" cx="{cx:.0f}" cy="{cy:.0f}" r="{r:.0f}"/>')
+        for i in range(v["count"]):
+            a = 2 * math.pi * i / v["count"]
+            parts.append(f'<circle class="show" style="animation-delay:{.15 * i:.2f}s" cx="{cx + r * math.cos(a):.0f}" cy="{cy + r * math.sin(a):.0f}" r="18"/>')
+    else:
+        raise ValueError(f"unknown visual {v['type']}")
+    return "".join(parts)
+
+
+def page(board, lang, fmt):
+    w, h = SIZES[fmt]
+    scenes = []
+    for a, b, s in timeline(board, lang):
+        title = s["title"][lang]
+        scenes.append(f'<svg viewBox="0 0 {w} {h}" data-end="{b}" role="img" aria-label="{escape(title)}" hidden>'
+                      f'<text class="title" x="{w / 2:.0f}" y="{h * .17:.0f}" font-size="{title_size(title, w):.0f}">{escape(title)}</text>{visual(s["visual"], w, h, lang)}</svg>'
+                      f'<p hidden>{escape(s["say"][lang])}</p>')
+    return f"""<!DOCTYPE html>
+<html lang="{'zh-CN' if lang == 'zh' else 'en'}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(board['name'][lang])}</title>
+<style>
+body {{ margin: 0; background: #10161f; color: #e8edf4; font: 1.1rem/1.5 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; }}
+main {{ max-width: min(100%, calc(76vh * {w} / {h})); margin: 0 auto; }}
+svg {{ display: block; width: 100%; background: #18202c; }}
+svg[hidden], p[hidden] {{ display: none; }}
+text {{ fill: #e8edf4; text-anchor: middle; }} .title {{ font-weight: 650; }}
+rect, circle {{ fill: #338ced; }} .box {{ fill: #253041; stroke: #8dbdf5; stroke-width: 2; }}
+p {{ margin: 0; padding: .8rem 1rem; min-height: 3.2em; text-align: center; }}
+div {{ display: flex; gap: .75rem; justify-content: center; padding: .5rem; }}
+button {{ font: inherit; color: inherit; background: #253041; border: 1px solid #8dbdf5; border-radius: 6px; padding: .35rem 1.1rem; cursor: pointer; }}
+@media (prefers-reduced-motion: no-preference) {{
+  .playing .grow {{ animation: grow .8s both ease-out; }} .playing .show {{ animation: show .5s both ease-out; }}
+  @keyframes grow {{ from {{ transform: scaleY(0); }} }} @keyframes show {{ from {{ opacity: 0; transform: translateY(14px); }} }}
+}}
+</style>
+</head>
+<body>
+<main class="playing">{''.join(scenes)}
+<div><button id="play" type="button">{'暂停' if lang == 'zh' else 'Pause'}</button><button id="restart" type="button">{'重新播放' if lang == 'zh' else 'Restart'}</button></div></main>
+<script>
+const scenes = [...document.querySelectorAll("svg")], lines = [...document.querySelectorAll("p")], button = document.getElementById("play");
+const labels = {json.dumps(['播放', '暂停'] if lang == 'zh' else ['Play', 'Pause'], ensure_ascii=False)};
+let time = 0, last = null, playing = true;
+function draw() {{
+  let now = scenes.findIndex((s) => time < Number(s.dataset.end));
+  if (now < 0) {{ now = scenes.length - 1; playing = false; }}
+  scenes.forEach((s, i) => s.toggleAttribute("hidden", i !== now));
+  lines.forEach((p, i) => p.toggleAttribute("hidden", i !== now));
+  button.textContent = labels[playing ? 1 : 0];
+}}
+function tick(t) {{
+  if (playing && last !== null) time += Math.min((t - last) / 1000, .25);
+  last = t; draw(); requestAnimationFrame(tick);
+}}
+button.onclick = () => {{ if (!playing && time >= Number(scenes.at(-1).dataset.end)) time = 0; playing = !playing; }};
+document.getElementById("restart").onclick = () => {{ time = 0; playing = true; }};
+draw(); requestAnimationFrame(tick);
+</script>
+</body>
+</html>
+"""
+
+
+def build(board, out):
+    problems = check(board)
+    if problems:
+        raise ValueError("fix the storyboard first:\n  " + "\n  ".join(problems))
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    made = []
+    for lang in board["languages"]:
+        files = [(f"subtitles.{lang}.srt", srt(board, lang))]
+        files += [(f"video.{lang}.{fmt.replace(':', 'x')}.html", page(board, lang, fmt)) for fmt in board["formats"]]
+        for name, text in files:
+            (out / name).write_text(text, encoding="utf-8", newline="\n")
+            made.append(name)
+    return made
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    try:
+        board = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+        made = build(board, sys.argv[2])
+    except (OSError, ValueError, KeyError) as e:
+        sys.exit(f"Could not build: {e}")
+    for lang in board["languages"]:
+        print(f"{lang}: {timeline(board, lang)[-1][1]:.1f} s, {len(board['scenes'])} scenes, no layout or timing problems")
+    print("\n".join(made))
+
+
+if __name__ == "__main__":
+    main()

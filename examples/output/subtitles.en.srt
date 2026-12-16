@@ -1,0 +1,11 @@
+1
+00:00:00,000 --> 00:00:04,700
+A heater makes heat. A heat pump moves heat that is already there.
+
+2
+00:00:04,800 --> 00:00:11,970
+A cold fluid picks up heat outside, is compressed until it is hot, and then releases that heat indoors.
+
+3
+00:00:12,070 --> 00:00:18,970
+In this example, one unit of electricity delivers three units of heat. A plain heater delivers one.
