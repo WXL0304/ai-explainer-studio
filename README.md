@@ -1,6 +1,8 @@
 # AI explainer studio
 
-![Project cover illustration](docs/cover.svg)
+![Animated explainer video, with a scene from the demo](docs/cover.png)
+
+**[Live demo](https://wxl0304.github.io/demos/explainer.html)** · **[Case study](https://wxl0304.github.io/ai-skills-hub/projects/animated-explainer-video/)**
 
 Turns one storyboard file into animated explainers in two languages and two screen shapes, with subtitles and automatic checks.
 
