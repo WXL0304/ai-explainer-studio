@@ -17,6 +17,8 @@ One explainer in two languages and two formats is usually four separate edits. C
 Python 3.10 or later, no packages to install.
 
 ```
+git clone https://github.com/WXL0304/ai-explainer-studio.git
+cd ai-explainer-studio
 python studio.py examples/storyboard.json out
 python -m unittest discover tests
 ```
