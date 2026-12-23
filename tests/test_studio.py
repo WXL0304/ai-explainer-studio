@@ -36,6 +36,26 @@ class Studio(unittest.TestCase):
         self.assertIn("too long", self.changed(lambda x: x["title"].update(en="A very long title " * 5))[0])
         self.assertIn("not in the chart", self.changed(lambda x: x["title"].update(en="1 in, 4 out"))[0])
 
+    def test_every_fact_needs_a_source(self):
+        self.assertEqual(s.sourced(BOARD), (3, 3))
+        for bad in (None, {}, "ENERGY STAR", {"name": " ", "url": "https://example.com/a"}, {"name": "A report"}, {"name": "A report", "url": "javascript:alert(1)"}):
+            found = self.changed(lambda x: x.update(source=bad))
+            self.assertEqual(len(found), 1, bad)
+            self.assertIn("scene 3: a fact needs a source", found[0])
+        b = copy.deepcopy(BOARD)
+        del b["scenes"][0]["source"]
+        self.assertEqual(s.sourced(b), (2, 3))
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(ValueError):
+            s.build(b, d)
+
+    def test_a_scene_without_facts_can_say_so(self):
+        b = copy.deepcopy(BOARD)
+        del b["scenes"][0]["source"]
+        b["scenes"][0]["no_fact"] = True
+        self.assertEqual((s.check(b), s.sourced(b)), ([], (2, 2)))
+        b["scenes"][0]["no_fact"] = "yes"
+        self.assertEqual(len(s.check(b)), 1)
+
     def test_subtitles_follow_each_other(self):
         for lang in BOARD["languages"]:
             t = s.timeline(BOARD, lang)

@@ -28,18 +28,21 @@ Open `out/video.en.16x9.html` in a browser. A finished sample is in [`examples/o
 ## How it works
 
 1. The storyboard holds each scene's title, narration and visual, in every language.
-2. Checks run first: missing text, titles that do not fit, subtitles too fast to read, and title numbers that are not in the chart.
+2. Checks run first: missing text, titles that do not fit, subtitles too fast to read, title numbers that are not in the chart, and facts without a source.
 3. Scene length comes from the narration, so the subtitles and the animation always agree.
-4. Each language and format becomes one web page with no outside files. It respects the reduced-motion setting.
+4. Every scene that states a fact names its source with a link, and the page shows it. A scene without facts is marked `"no_fact": true`. The check confirms that a source is given; a person still has to read it.
+5. Each language and format becomes one web page with no outside files. It respects the reduced-motion setting.
 
 ## Test results
 
-Measured on 15 December 2026.
+Measured on 15 December 2026, with the source check and the update time added on 22 December.
 
 | Check | Result |
 |---|---|
 | Sample storyboard | 3 scenes became 4 animated pages and 2 subtitle files with no layout or timing problems |
-| Planted storyboard errors | 4 of 4 kinds found in the tests |
+| Planted storyboard errors | 5 of 5 kinds found in the tests, including a fact without a source |
+| Sources in the sample | 3 of 3 factual scenes name one |
+| One sentence changed in both languages | All 4 pages and 2 subtitle files rebuilt in 0.1 to 0.4 seconds in five runs. This is computer time only and leaves out writing the sentence |
 | Private workflow, for comparison | A 3-shot vertical video rendered with no layout warnings, once in English and once in Chinese |
 
 <!-- self-check:start -->
