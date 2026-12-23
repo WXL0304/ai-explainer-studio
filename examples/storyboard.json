@@ -7,17 +7,20 @@
     {
       "title": { "en": "Heat can be moved", "zh": "热量可以搬运" },
       "say": { "en": "A heater makes heat. A heat pump moves heat that is already there.", "zh": "电暖器产生热量，热泵则搬运已有的热量。" },
-      "visual": { "type": "orbit", "count": 8 }
+      "visual": { "type": "orbit", "count": 8 },
+      "source": { "name": "ENERGY STAR", "url": "https://www.energystar.gov/products/ask-the-experts/how-does-heat-pump-work" }
     },
     {
       "title": { "en": "How the cycle works", "zh": "循环过程" },
       "say": { "en": "A cold fluid picks up heat outside, is compressed until it is hot, and then releases that heat indoors.", "zh": "低温流体在室外吸热，压缩后升温，再把热量释放到室内。" },
-      "visual": { "type": "steps", "items": [{ "en": "Absorb", "zh": "吸热" }, { "en": "Compress", "zh": "压缩" }, { "en": "Release", "zh": "放热" }] }
+      "visual": { "type": "steps", "items": [{ "en": "Absorb", "zh": "吸热" }, { "en": "Compress", "zh": "压缩" }, { "en": "Release", "zh": "放热" }] },
+      "source": { "name": "IEA, The Future of Heat Pumps", "url": "https://www.iea.org/reports/the-future-of-heat-pumps/how-a-heat-pump-works" }
     },
     {
       "title": { "en": "1 in, 3 out", "zh": "投入 1 份，得到 3 份" },
       "say": { "en": "In this example, one unit of electricity delivers three units of heat. A plain heater delivers one.", "zh": "在这个例子里，一份电带来三份热，普通电暖器只有一份。" },
-      "visual": { "type": "bars", "data": [[{ "en": "Heater", "zh": "电暖器" }, 1], [{ "en": "Heat pump", "zh": "热泵" }, 3]] }
+      "visual": { "type": "bars", "data": [[{ "en": "Heater", "zh": "电暖器" }, 1], [{ "en": "Heat pump", "zh": "热泵" }, 3]] },
+      "source": { "name": "IEA, The Future of Heat Pumps", "url": "https://www.iea.org/reports/the-future-of-heat-pumps/how-a-heat-pump-works" }
     }
   ]
 }

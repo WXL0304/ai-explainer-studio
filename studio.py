@@ -49,9 +49,21 @@ def title_size(text, w, size=64):
     return min(size, (w - 2 * MARGIN) / max(width(text, 1), 1))
 
 
+def sourced(board):
+    """(scenes with a usable source, scenes that state facts). A scene marked "no_fact": true states none."""
+    facts = [s for s in board["scenes"] if s.get("no_fact") is not True]
+    return sum(has_source(s) for s in facts), len(facts)
+
+
+def has_source(scene):
+    src = scene.get("source")
+    return isinstance(src, dict) and bool(str(src.get("name") or "").strip()) and bool(re.match(r"https?://[^\s/]+\.", str(src.get("url") or "")))
+
+
 def check(board):
     """Find problems before rendering. Returns a list of messages."""
-    out = []
+    out = [f"scene {n}: a fact needs a source with a name and a link (or mark the scene \"no_fact\": true)"
+           for n, s in enumerate(board["scenes"], 1) if s.get("no_fact") is not True and not has_source(s)]
     for lang in board["languages"]:
         if lang not in SPEED:
             out.append(f"{lang}: unsupported language")
@@ -109,9 +121,11 @@ def page(board, lang, fmt):
     scenes = []
     for a, b, s in timeline(board, lang):
         title = s["title"][lang]
+        src = s.get("source") if has_source(s) else None
+        note = f'<small>{"来源：" if lang == "zh" else "Source: "}<a href="{escape(src["url"])}">{escape(src["name"])}</a></small>' if src else ""
         scenes.append(f'<svg viewBox="0 0 {w} {h}" data-end="{b}" role="img" aria-label="{escape(title)}" hidden>'
                       f'<text class="title" x="{w / 2:.0f}" y="{h * .17:.0f}" font-size="{title_size(title, w):.0f}">{escape(title)}</text>{visual(s["visual"], w, h, lang)}</svg>'
-                      f'<p hidden>{escape(s["say"][lang])}</p>')
+                      f'<p hidden>{escape(s["say"][lang])}{note}</p>')
     return f"""<!DOCTYPE html>
 <html lang="{'zh-CN' if lang == 'zh' else 'en'}">
 <head>
@@ -125,7 +139,8 @@ svg {{ display: block; width: 100%; background: #18202c; }}
 svg[hidden], p[hidden] {{ display: none; }}
 text {{ fill: #e8edf4; text-anchor: middle; }} .title {{ font-weight: 650; }}
 rect, circle {{ fill: #338ced; }} .box {{ fill: #253041; stroke: #8dbdf5; stroke-width: 2; }}
-p {{ margin: 0; padding: .8rem 1rem; min-height: 3.2em; text-align: center; }}
+p {{ margin: 0; padding: .8rem 1rem; min-height: 4.6em; text-align: center; }}
+small {{ display: block; margin-top: .3rem; color: #a9b6c6; }} a {{ color: #8dbdf5; }}
 div {{ display: flex; gap: .75rem; justify-content: center; padding: .5rem; }}
 button {{ font: inherit; color: inherit; background: #253041; border: 1px solid #8dbdf5; border-radius: 6px; padding: .35rem 1.1rem; cursor: pointer; }}
 @media (prefers-reduced-motion: no-preference) {{
@@ -188,6 +203,7 @@ def main():
         sys.exit(f"Could not build: {e}")
     for lang in board["languages"]:
         print(f"{lang}: {timeline(board, lang)[-1][1]:.1f} s, {len(board['scenes'])} scenes, no layout or timing problems")
+    print("sources: {} of {} factual scenes".format(*sourced(board)))
     print("\n".join(made))
 
 
