@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `render.py` makes 1080p MP4 videos with burned-in subtitles from the same storyboard. It needs Chrome, Chromium or Edge, and FFmpeg
-- `studio.py` and its output are unchanged
+- The web pages and subtitles are unchanged
 
 ## 1.1.0 (2026-12-22)
 

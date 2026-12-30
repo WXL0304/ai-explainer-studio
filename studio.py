@@ -116,6 +116,7 @@ def visual(v, w, h, lang):
     return "".join(parts)
 
 
+# render.py uses the names scenes, lines, time, playing and draw from the script in this page.
 def page(board, lang, fmt):
     w, h = SIZES[fmt]
     scenes = []

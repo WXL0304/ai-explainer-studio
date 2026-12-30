@@ -52,7 +52,7 @@ Measured on 15 December 2026, with the source check and the update time added on
 | Planted storyboard errors | 5 of 5 kinds found in the tests, including a fact without a source |
 | Sources in the sample | 3 of 3 factual scenes name one |
 | One sentence changed in both languages | All 4 pages and 2 subtitle files rebuilt in 0.1 to 0.4 seconds in five runs. This is computer time only and leaves out writing the sentence |
-| MP4 export | 4 videos at 1080p in 69 seconds on a 4-core cloud computer. Made again on the same computer, they were the same byte for byte, also with several renders running at once |
+| MP4 export | 4 videos at 1080p in about 70 seconds on a 4-core cloud computer. Made again on the same computer, they were the same byte for byte, also with several renders running at once |
 | Private workflow, for comparison | A 3-shot vertical video rendered with no layout warnings, once in English and once in Chinese |
 
 <!-- self-check:start -->
@@ -106,7 +106,7 @@ Delivery, 93 of 100:
 
 | Area | Score | Reason |
 |---|---:|---|
-| Documentation | 15/15 | The README gives the commands, explains how one storyboard becomes four pages, links to a finished sample, and states that the public version has no sound or MP4 export. |
+| Documentation | 15/15 | The README gives the commands, explains how one storyboard becomes four pages, links to a finished sample, and states its limits, such as having no sound. |
 | Reproducibility | 20/20 | It needs only Python 3.10. The storyboard and its finished output are both included, and a test confirms that they still match. |
 | Testing | 20/20 | 5 of 5 automated tests passed on 22 December 2026. They build every version and confirm that four kinds of planted error are found. GitHub runs them after every change to the main version. |
 | Business value | 13/20 | 13 videos made with the 2D method are public on YouTube, published from 18 November to 17 December 2026. That earns the full 12 points for use and result. One viewer wrote that a video was useful, which earns 1 of the 4 points for feedback. The time saved has not been measured. |

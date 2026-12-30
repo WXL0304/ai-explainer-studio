@@ -111,6 +111,10 @@ class Render(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
+            for content in ("[]", '{"languages": ["en"], "formats": ["16:9"], "scenes": []}'):
+                (Path(d) / "bad.json").write_text(content, encoding="utf-8")
+                result = subprocess.run([sys.executable, str(ROOT / "render.py"), d + "/bad.json", d + "/out"], capture_output=True, text=True, encoding="utf-8")
+                self.assertRegex(result.stderr, "^Could not render: ")
             self.assertFalse((Path(d) / "out").exists())
 
     @unittest.skipIf(missing_program() and not os.environ.get("RENDER_TESTS"), missing_program())
@@ -147,9 +151,13 @@ class Render(unittest.TestCase):
             # A subtitle that would cover the picture stops the build and leaves no file.
             board["scenes"][2]["say"]["en"] = "Far too long for the free space. " * 20
             html.write_text(s.page(board, "en", "16:9"), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "scene 3: the subtitle is too long"):
+            with self.assertRaisesRegex(ValueError, "scene 3: the subtitle does not fit"):
                 again(Path(d) / "c.mp4")
             r.render(page, html, lines, (1280, 720), Path(d) / "d.mp4", scale=.25, subtitles=False)
+            board["scenes"][1]["visual"]["items"] *= 3
+            html.write_text(s.page(board, "en", "9:16"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "scene 2: the picture is larger"):
+                r.load(page, html, lines, (720, 1280), subtitles=False)
             self.assertEqual(sorted(p.name for p in Path(d).glob("*.mp4")), ["a.mp4", "b.mp4", "d.mp4"])
 
 

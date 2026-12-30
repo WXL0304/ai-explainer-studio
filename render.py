@@ -16,6 +16,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -44,26 +45,36 @@ SETUP = """async (style) => {
   playing = false;
   document.head.append(Object.assign(document.createElement("style"), { textContent: style }));
   await document.fonts.ready;
-  const hold = (seconds) => document.getAnimations().map((a) => {
-    a.pause(); a.currentTime = seconds * 1000;
-    return a.effect.getComputedTiming().endTime / 1000;
-  });
   const painted = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-  const show = (t, start) => { time = t; draw(); return hold(t - start); };
+  let still = [];
+  // Shows the scene of time t with its movement at `seconds`, and returns how long it moves in all. The positions are written as plain styles, because
+  // Chrome draws the edges of a running or paused animation a little differently from one time to the next.
+  const show = (t, seconds) => {
+    for (const e of still) e.style.animationName = e.style.transform = e.style.opacity = "";
+    time = t; draw();
+    const all = document.getAnimations();
+    for (const a of all) { a.pause(); a.currentTime = seconds * 1000; }
+    still = all.map((a) => a.effect.target);
+    const looks = still.map((e) => [getComputedStyle(e).transform, getComputedStyle(e).opacity]);
+    const moves = Math.max(0, ...all.map((a) => a.effect.getComputedTiming().endTime / 1000));
+    still.forEach((e, i) => { e.style.animationName = "none"; [e.style.transform, e.style.opacity] = looks[i]; });
+    return moves;
+  };
   // Without the wait, a busy computer photographs the frame before this one.
-  window.seek = async (t, start) => { show(t, start); await painted(); };
-  // Shows a scene in its final state and shrinks a long subtitle until it is clear of the picture.
-  // Returns how long the scene moves, or null when the subtitle does not fit.
+  window.seek = async (t, start) => { show(t, t - start); await painted(); };
+  // Looks at a scene in its final state and shrinks a long subtitle until it is clear of the picture.
+  // Returns how long the scene moves, or what does not fit.
   window.prepare = (start) => {
-    const moves = Math.max(0, ...show(start, start));
-    hold(moves);
+    const moves = show(start, 0);
+    show(start, moves);  // not start + moves: a short scene can end before its movement does
     const picture = scenes.find((s) => !s.hasAttribute("hidden")), line = lines.find((p) => !p.hidden);
-    const lowest = Math.max(...[...picture.querySelectorAll("text, rect, circle")].map((e) => e.getBoundingClientRect().bottom));
+    const boxes = [...picture.querySelectorAll("text, rect, circle")].map((e) => e.getBoundingClientRect());
+    if (boxes.some((b) => b.bottom > innerHeight || b.top < 0 || b.left < 0 || b.right > innerWidth)) return "picture";
     for (let size = 30; size >= 22; size -= 1) {
       line.style.fontSize = size + "px";
-      if (line.getBoundingClientRect().top >= lowest + 4) return moves;
+      if (line.getBoundingClientRect().top >= Math.max(...boxes.map((b) => b.bottom)) + 4) return moves;
     }
-    return null;
+    return "text";
   };
 }"""
 
@@ -178,10 +189,9 @@ def frames(lines, fps):
         yield t, next(a for a, b, _ in lines if t < b)
 
 
-def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
-    """Write one MP4. Returns (frames in the video, frames photographed)."""
-    w, h = size
-    page.call("Emulation.setDeviceMetricsOverride", width=w, height=h, deviceScaleFactor=scale, mobile=False)
+def load(page, html, lines, size, scale=1.5, subtitles=True):
+    """Open one version and check that its text and pictures fit. Returns how long each scene moves, by its start time."""
+    page.call("Emulation.setDeviceMetricsOverride", width=size[0], height=size[1], deviceScaleFactor=scale, mobile=False)
     page.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "no-preference"}])
     page.call("Page.navigate", url=Path(html).resolve().as_uri())
     limit = time.monotonic() + 30
@@ -193,8 +203,18 @@ def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
     moving = {}
     for n, (start, _, _) in enumerate(lines, 1):
         moving[start] = page.run(f"prepare({start})")
-        if moving[start] is None:
-            raise ValueError(f"{target.stem} scene {n}: the subtitle is too long to fit under the picture. Shorten it, or use --no-subtitles")
+        where = f"{Path(html).stem} scene {n}"
+        if moving[start] == "picture":
+            raise ValueError(f"{where}: the picture is larger than the frame. Use fewer or shorter items")
+        if moving[start] == "text":
+            raise ValueError(f"{where}: the subtitle does not fit under the picture. Shorten it, use fewer items, or use --no-subtitles" if subtitles
+                             else f"{where}: the picture leaves no room for the source. Use fewer items")
+    return moving
+
+
+def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
+    """Write one MP4. Returns (frames in the video, frames photographed)."""
+    moving = load(page, html, lines, size, scale, subtitles)
     part = target.with_suffix(".part.mp4")
     command = [find(["ffmpeg"], "FFMPEG"), "-y", "-loglevel", "error", "-f", "image2pipe", "-c:v", "png", "-framerate", str(fps), "-i", "-",
                "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-crf", "18",
@@ -237,22 +257,35 @@ def main(argv=None):
     ap.add_argument("--only", action="append", metavar="LANGUAGE.FORMAT", help="for example en.16x9 or zh.9x16")
     ap.add_argument("--no-subtitles", action="store_true")
     a = ap.parse_args(argv)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped"))  # so that Chrome and unfinished files are cleaned up
+    started = False
     try:
-        board = json.loads(Path(a.storyboard).read_text(encoding="utf-8"))
-        versions = {f"{lang}.{fmt.replace(':', 'x')}": (lang, fmt) for lang in board["languages"] for fmt in board["formats"]}
-        if unknown := set(a.only or []) - set(versions):
-            raise ValueError(f"{', '.join(sorted(unknown))} is not in this storyboard. Choose from {', '.join(versions)}")
-        find(BROWSERS, "CHROME"), find(["ffmpeg"], "FFMPEG")  # before any file is written
-        studio.build(board, a.out)
-        with chrome() as page:
-            for name in dict.fromkeys(a.only or versions):
-                lang, fmt = versions[name]
+        try:
+            board = json.loads(Path(a.storyboard).read_text(encoding="utf-8"))
+            versions = {f"{lang}.{fmt.replace(':', 'x')}": (lang, fmt) for lang in board["languages"] for fmt in board["formats"]}
+            if unknown := set(a.only or []) - set(versions):
+                raise ValueError(f"{', '.join(sorted(unknown))} is not in this storyboard. Choose from {', '.join(versions)}")
+            find(BROWSERS, "CHROME"), find(["ffmpeg"], "FFMPEG")
+            jobs = {name: (studio.timeline(board, versions[name][0]), studio.SIZES[versions[name][1]]) for name in dict.fromkeys(a.only or versions)}
+            if not board["scenes"]:
+                raise ValueError("the storyboard has no scenes")
+            draft = tempfile.TemporaryDirectory()
+            studio.build(board, draft.name)
+        except (TypeError, AttributeError, KeyError) as e:
+            raise ValueError(f"the storyboard is not in the expected form ({type(e).__name__}: {e})") from e
+        with draft, chrome() as page:
+            for name, (lines, size) in jobs.items():  # every version is checked before anything in the output folder changes
+                load(page, Path(draft.name) / f"video.{name}.html", lines, size, subtitles=not a.no_subtitles)
+            started = True
+            studio.build(board, a.out)
+            for name, (lines, size) in jobs.items():
                 target, begun = Path(a.out) / f"video.{name}.mp4", time.monotonic()
-                total, taken = render(page, Path(a.out) / f"video.{name}.html", studio.timeline(board, lang), studio.SIZES[fmt], target,
-                                      subtitles=not a.no_subtitles)
+                total, taken = render(page, Path(a.out) / f"video.{name}.html", lines, size, target, subtitles=not a.no_subtitles)
                 print(f"{target.name}: {total / 30:.1f} s, {total} frames ({taken} photographed), made in {time.monotonic() - begun:.0f} s", flush=True)
-    except (OSError, ValueError, KeyError) as e:
-        sys.exit(f"Could not render: {e}")
+    except KeyboardInterrupt:
+        sys.exit("Stopped")
+    except (OSError, ValueError) as e:
+        sys.exit(f"Could not render: {e}" + ("\nVideos not listed above were not updated." if started else ""))
 
 
 if __name__ == "__main__":
