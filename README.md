@@ -31,7 +31,7 @@ To make MP4 videos too, install [FFmpeg](https://ffmpeg.org/download.html) and C
 python render.py examples/storyboard.json out
 ```
 
-This writes four silent 1080p videos with burned-in subtitles. `--only en.16x9` makes one version. `--no-subtitles` leaves the narration out, so you can upload the `.srt` file separately; the sources stay in the picture.
+This writes four silent 1080p videos with burned-in subtitles. `--only en.16x9` makes one version. `--no-subtitles` leaves the narration out, so you can upload the `.srt` file separately; the sources stay in the picture. If a program is not found, set `CHROME` or `FFMPEG` to its path.
 
 ## How it works
 

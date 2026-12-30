@@ -36,7 +36,7 @@ BROWSERS = ["google-chrome", "google-chrome-stable", "chromium", "chromium-brows
 
 # In a video there are no buttons, and the subtitle sits over the free lower part of the picture.
 STYLE = """main { max-width: none; } div { display: none; } body { overflow: hidden; }
-p { position: fixed; left: 5%; right: 5%; bottom: 3%; min-height: 0; padding: 0; font-size: 30px; line-height: 1.35; }
+p { position: fixed; left: 5%; right: 5%; bottom: 3%; min-height: 0; padding: 0; font-size: 30px; line-height: 1.35; overflow-wrap: anywhere; }
 p small { font-size: 18px; } p a { text-decoration: none; }"""
 SOURCE_ONLY = "p { font-size: 0 !important; }"
 
@@ -239,6 +239,8 @@ def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
                 encoder.kill()
                 raise
             finally:
+                with contextlib.suppress(OSError):
+                    encoder.stdin.close()  # FFmpeg waits for as long as this is open
                 failed = encoder.wait()
             if failed:
                 log.seek(0)
@@ -257,7 +259,14 @@ def main(argv=None):
     ap.add_argument("--only", action="append", metavar="LANGUAGE.FORMAT", help="for example en.16x9 or zh.9x16")
     ap.add_argument("--no-subtitles", action="store_true")
     a = ap.parse_args(argv)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped"))  # so that Chrome and unfinished files are cleaned up
+    stops = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+
+    def stop(*_):
+        for s in stops:
+            signal.signal(s, signal.SIG_IGN)  # a second signal must not interrupt the cleaning up
+        sys.exit("Stopped")
+    for s in stops:
+        signal.signal(s, stop)
     started = False
     try:
         try:
@@ -265,13 +274,15 @@ def main(argv=None):
             versions = {f"{lang}.{fmt.replace(':', 'x')}": (lang, fmt) for lang in board["languages"] for fmt in board["formats"]}
             if unknown := set(a.only or []) - set(versions):
                 raise ValueError(f"{', '.join(sorted(unknown))} is not in this storyboard. Choose from {', '.join(versions)}")
-            find(BROWSERS, "CHROME"), find(["ffmpeg"], "FFMPEG")
-            jobs = {name: (studio.timeline(board, versions[name][0]), studio.SIZES[versions[name][1]]) for name in dict.fromkeys(a.only or versions)}
             if not board["scenes"]:
                 raise ValueError("the storyboard has no scenes")
+            if problems := studio.check(board):
+                raise ValueError("fix the storyboard first:\n  " + "\n  ".join(problems))
+            find(BROWSERS, "CHROME"), find(["ffmpeg"], "FFMPEG")
+            jobs = {name: (studio.timeline(board, versions[name][0]), studio.SIZES[versions[name][1]]) for name in dict.fromkeys(a.only or versions)}
             draft = tempfile.TemporaryDirectory()
             studio.build(board, draft.name)
-        except (TypeError, AttributeError, KeyError) as e:
+        except (TypeError, AttributeError, KeyError, ArithmeticError) as e:
             raise ValueError(f"the storyboard is not in the expected form ({type(e).__name__}: {e})") from e
         with draft, chrome() as page:
             for name, (lines, size) in jobs.items():  # every version is checked before anything in the output folder changes

@@ -12,6 +12,7 @@ import os  # noqa: E402
 import socket  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
+import time  # noqa: E402
 
 import render as r  # noqa: E402
 import studio as s  # noqa: E402
@@ -111,11 +112,28 @@ class Render(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
-            for content in ("[]", '{"languages": ["en"], "formats": ["16:9"], "scenes": []}'):
+            for content in ("[]", '{"languages": ["en"], "formats": ["16:9"], "scenes": []}',
+                            json.dumps({**BOARD, "scenes": [{**BOARD["scenes"][0], "seconds": float("inf")}]})):
                 (Path(d) / "bad.json").write_text(content, encoding="utf-8")
                 result = subprocess.run([sys.executable, str(ROOT / "render.py"), d + "/bad.json", d + "/out"], capture_output=True, text=True, encoding="utf-8")
                 self.assertRegex(result.stderr, "^Could not render: ")
             self.assertFalse((Path(d) / "out").exists())
+
+    @unittest.skipIf(os.name == "nt" or missing_program() and not os.environ.get("RENDER_TESTS"), missing_program() or "Windows has no SIGTERM")
+    def test_stopping_twice_in_a_row_cleans_up(self):
+        with tempfile.TemporaryDirectory() as d:
+            for _ in range(3):
+                p = subprocess.Popen([sys.executable, str(ROOT / "render.py"), str(ROOT / "examples" / "storyboard.json"), d, "--only", "en.16x9"],
+                                     stderr=subprocess.PIPE, text=True)
+                limit = time.monotonic() + 60
+                while not list(Path(d).glob("*.part.mp4")) and time.monotonic() < limit:
+                    time.sleep(.05)
+                p.terminate(), p.terminate()  # `timeout` sends the signal twice too
+                try:
+                    self.assertEqual(p.communicate(timeout=30)[1].strip(), "Stopped")
+                finally:
+                    p.kill()
+                self.assertEqual(list(Path(d).glob("*.mp4")), [])
 
     @unittest.skipIf(missing_program() and not os.environ.get("RENDER_TESTS"), missing_program())
     def test_video(self):
@@ -154,6 +172,10 @@ class Render(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "scene 3: the subtitle does not fit"):
                 again(Path(d) / "c.mp4")
             r.render(page, html, lines, (1280, 720), Path(d) / "d.mp4", scale=.25, subtitles=False)
+            board["scenes"][2]["say"]["en"] = "See https://example.org/" + "averylongpathsegment" * 4
+            html.write_text(s.page(board, "en", "9:16"), encoding="utf-8")
+            r.load(page, html, lines, (720, 1280))
+            self.assertTrue(page.run("lines.every((p) => p.scrollWidth <= p.clientWidth + 1)"))
             board["scenes"][1]["visual"]["items"] *= 3
             html.write_text(s.page(board, "en", "9:16"), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "scene 2: the picture is larger"):
