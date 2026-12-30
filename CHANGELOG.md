@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `render.py` makes 1080p MP4 videos with burned-in subtitles from the same storyboard. It needs Chrome, Chromium or Edge, and FFmpeg
+- `studio.py` and its output are unchanged
+
 ## 1.1.0 (2026-12-22)
 
 - Every scene that states a fact now needs a source with a name and a link. The build stops without one, and the page shows the source under the subtitle

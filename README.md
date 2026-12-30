@@ -25,6 +25,14 @@ python -m unittest discover tests
 
 Open `out/video.en.16x9.html` in a browser. A finished sample is in [`examples/output`](examples/output).
 
+To make MP4 videos too, install [FFmpeg](https://ffmpeg.org/download.html) and Chrome, Chromium or Edge, then run:
+
+```
+python render.py examples/storyboard.json out
+```
+
+This writes four silent 1080p videos with burned-in subtitles. `--only en.16x9` makes one version. `--no-subtitles` leaves the narration out, so you can upload the `.srt` file separately; the sources stay in the picture.
+
 ## How it works
 
 1. The storyboard holds each scene's title, narration and visual, in every language.
@@ -32,10 +40,11 @@ Open `out/video.en.16x9.html` in a browser. A finished sample is in [`examples/o
 3. Scene length comes from the narration, so the subtitles and the animation always agree.
 4. Every scene that states a fact names its source with a link, and the page shows it. A scene without facts is marked `"no_fact": true`. The check confirms that a source is given; a person still has to read it.
 5. Each language and format becomes one web page with no outside files. It respects the reduced-motion setting.
+6. For MP4, `render.py` never plays the animation. It sets the page to the exact time of each frame and photographs it in a hidden browser, so a slow computer gives the same video as a fast one. Frames where nothing moves are photographed once. The idea comes from [HyperFrames](https://github.com/heygen-com/hyperframes); no code was copied.
 
 ## Test results
 
-Measured on 15 December 2026, with the source check and the update time added on 22 December.
+Measured on 15 December 2026, with the source check and the update time added on 22 December and the MP4 export on 30 December.
 
 | Check | Result |
 |---|---|
@@ -43,6 +52,7 @@ Measured on 15 December 2026, with the source check and the update time added on
 | Planted storyboard errors | 5 of 5 kinds found in the tests, including a fact without a source |
 | Sources in the sample | 3 of 3 factual scenes name one |
 | One sentence changed in both languages | All 4 pages and 2 subtitle files rebuilt in 0.1 to 0.4 seconds in five runs. This is computer time only and leaves out writing the sentence |
+| MP4 export | 4 videos at 1080p in 69 seconds on a 4-core cloud computer. Made again on the same computer, they were the same byte for byte, also with several renders running at once |
 | Private workflow, for comparison | A 3-shot vertical video rendered with no layout warnings, once in English and once in Chinese |
 
 <!-- self-check:start -->
@@ -115,7 +125,8 @@ Where points were lost, and how to win them back:
 
 ## Limits
 
-- This demo has no sound and does not export MP4.
+- This demo has no sound. MP4 videos are silent.
+- Videos made on two computers can differ slightly, because fonts and browser versions differ.
 - Text width is estimated, so very unusual fonts could still overflow.
 - It has three kinds of visual: bars, steps and orbit.
 

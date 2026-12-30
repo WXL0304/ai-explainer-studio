@@ -5,13 +5,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import contextlib  # noqa: E402
 import copy  # noqa: E402
 import json  # noqa: E402
+import os  # noqa: E402
+import socket  # noqa: E402
+import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 
+import render as r  # noqa: E402
 import studio as s  # noqa: E402
 
 BOARD = json.loads((ROOT / "examples" / "storyboard.json").read_text(encoding="utf-8"))
+
+
+def missing_program():
+    try:
+        r.find(r.BROWSERS, "CHROME"), r.find(["ffmpeg"], "FFMPEG")
+    except ValueError as e:
+        return str(e)
 
 
 class Studio(unittest.TestCase):
@@ -66,6 +78,79 @@ class Studio(unittest.TestCase):
         b = copy.deepcopy(BOARD)
         b["scenes"][0]["say"]["en"] = "<script>alert(1)</script> is shown as text"
         self.assertNotIn("<script>alert", s.page(b, "en", "16:9"))
+
+
+class Render(unittest.TestCase):
+    def test_every_frame_falls_in_its_scene(self):
+        for lang in BOARD["languages"]:
+            lines = s.timeline(BOARD, lang)
+            made = list(r.frames(lines, 30))
+            self.assertAlmostEqual(len(made) / 30, lines[-1][1], delta=1 / 30)
+            self.assertEqual([t for t, _ in made], [n / 30 for n in range(len(made))])
+            self.assertEqual({start for _, start in made}, {a for a, _, _ in lines})
+            self.assertTrue(all(start <= t for t, start in made))
+
+    def test_messages_from_chrome_are_put_together(self):
+        ours, theirs = socket.socketpair()
+        page = r.Page.__new__(r.Page)
+        page.n, page.sock, page.file = 0, ours, ours.makefile("rb")
+        text = b'{"id": 1, "result": {"data": "' + b"x" * 300 + b'"}}'
+        ping, begin, end = b"\x89\x02hi", b"\x01\x05" + text[:5], b"\x80\x7e" + (len(text) - 5).to_bytes(2, "big") + text[5:]
+        with contextlib.closing(theirs), contextlib.closing(page):
+            theirs.sendall(ping + begin + end + b"\x88\x00")
+            self.assertEqual(len(page.call("Any.method")["data"]), 300)
+            with self.assertRaisesRegex(OSError, "closed the connection"):
+                page.receive()
+
+    def test_wrong_requests_stop_before_any_file_is_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = lambda env, *a: subprocess.run([sys.executable, str(ROOT / "render.py"), str(ROOT / "examples" / "storyboard.json"), d + "/out", *a],  # noqa: E731
+                                                 capture_output=True, text=True, encoding="utf-8", env={**os.environ, **env})
+            for env, args, message in (({}, ["--only", "fr.1x1"], "Choose from en.16x9"), ({"CHROME": "no-such-program"}, [], "set CHROME")):
+                result = run(env, *args)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse((Path(d) / "out").exists())
+
+    @unittest.skipIf(missing_program() and not os.environ.get("RENDER_TESTS"), missing_program())
+    def test_video(self):
+        board = copy.deepcopy(BOARD)
+        for scene in board["scenes"]:
+            scene["say"]["en"], scene["seconds"] = "Short.", 1.5
+        lines = s.timeline(board, "en")
+        with tempfile.TemporaryDirectory() as d, r.chrome() as page:
+            html, video = Path(d) / "a.html", Path(d) / "a.mp4"
+            html.write_text(s.page(board, "en", "16:9"), encoding="utf-8")
+            again = lambda target: r.render(page, html, lines, (1280, 720), target, scale=.25)  # noqa: E731
+            total, taken = again(video)
+            self.assertEqual(total, 135)
+            self.assertLess(taken, 125)
+            again(Path(d) / "b.mp4")
+            self.assertEqual(video.read_bytes(), (Path(d) / "b.mp4").read_bytes())
+
+            # A frame depends on its time only, not on what was shown before; and no two moments of a movement are the same.
+            photos = {}
+            for t in (3.2, 0, 3.6, 3.2, .3, 0):
+                page.run(f"seek({t}, {3.0 if t >= 3 else 0})")
+                photos.setdefault(t, set()).add(page.photo())
+            self.assertEqual([len(p) for p in photos.values()], [1] * 4)
+            self.assertEqual(len(set.union(*photos.values())), 4)
+
+            # The finished file has the right size and length, and shows the blue bars of the last scene at the end.
+            raw = subprocess.run([r.find(["ffmpeg"], "FFMPEG"), "-loglevel", "error", "-i", str(video), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+            self.assertEqual(len(raw), 135 * 320 * 180 * 3)
+            last = raw[-320 * 180 * 3:]
+            blue = sum(last[i + 2] > 200 and last[i] < 90 for i in range(0, len(last), 3))
+            self.assertGreater(blue, 3000)
+
+            # A subtitle that would cover the picture stops the build and leaves no file.
+            board["scenes"][2]["say"]["en"] = "Far too long for the free space. " * 20
+            html.write_text(s.page(board, "en", "16:9"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "scene 3: the subtitle is too long"):
+                again(Path(d) / "c.mp4")
+            r.render(page, html, lines, (1280, 720), Path(d) / "d.mp4", scale=.25, subtitles=False)
+            self.assertEqual(sorted(p.name for p in Path(d).glob("*.mp4")), ["a.mp4", "b.mp4", "d.mp4"])
 
 
 if __name__ == "__main__":
