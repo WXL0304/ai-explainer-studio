@@ -59,11 +59,13 @@ def sourced(board):
 
 def has_source(scene):
     src = scene.get("source")
-    return isinstance(src, dict) and bool(str(src.get("name") or "").strip()) and bool(re.match(r"https?://[^\s/]+\.", str(src.get("url") or "")))
+    if not isinstance(src, dict) or not all(isinstance(src.get(k), str) for k in ("name", "url")):
+        return False
+    return bool(src["name"].strip()) and bool(re.match(r"https?://[^\s/]+\.", src["url"]))
 
 
 def number(x, low, high):
-    return type(x) in (int, float) and math.isfinite(x) and low <= x <= high
+    return type(x) in (int, float) and low <= x <= high  # false for nan
 
 
 def step_size(text, box):
@@ -94,6 +96,8 @@ def form(board):
         if not isinstance(s, dict) or not all(isinstance(s.get(k), dict) for k in ("title", "say", "visual")):
             out.append(f"scene {n}: title, say and visual are needed")
             continue
+        if not all(isinstance(s[k].get(lang, ""), str) for k in ("title", "say") for lang in langs):
+            out.append(f"scene {n}: title and say must be text")
         if s.get("seconds") is not None and not number(s["seconds"], .5, LONGEST):
             out.append(f"scene {n}: seconds must be a number from 0.5 to {LONGEST}")
         v = s["visual"]
@@ -118,11 +122,11 @@ def crowded(v, lang, fmt):
     """Would labels in this picture touch each other, or be too small to read?"""
     w, h = SIZES[fmt]
     if v["type"] == "bars":
-        room = (w - 2 * MARGIN) / len(v["data"]) - 8
+        room = (w - 2 * MARGIN) / len(v["data"]) / .85  # width() is generous, and only a clear overlap should stop the build
         return any(max(width(name[lang], 28), width(f"{value:g}", 34)) > room for name, value in v["data"])
     if v["type"] == "steps":
         box = step_box(len(v["items"]), w, h)
-        return box < 48 or any(step_size(item[lang], box) < SMALLEST for item in v["items"])
+        return box < 48 or h > w and len(v["items"]) > 5 or any(step_size(item[lang], box) < SMALLEST for item in v["items"])
     return False
 
 
@@ -135,7 +139,7 @@ def check(board):
     for lang in board["languages"]:
         for n, s in enumerate(board["scenes"], 1):
             where = f"{lang} scene {n}"
-            if not s["say"].get(lang) or not s["title"].get(lang):
+            if not s["say"].get(lang, "").strip() or not s["title"].get(lang, "").strip():
                 out.append(f"{where}: text is missing")
                 continue
             length = s.get("seconds") or duration(s["say"][lang], lang)

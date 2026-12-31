@@ -13,7 +13,6 @@ Set CHROME or FFMPEG to a program path if it is not found.
 import argparse
 import base64
 import contextlib
-import hashlib
 import json
 import math
 import os
@@ -268,12 +267,13 @@ def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
 @contextlib.contextmanager
 def alone(out):
     """Only one render at a time may write to a folder. The system ends the lock with the program, however that ends."""
-    user = getattr(os, "getuid", lambda: 0)()
-    name = f"explainer-{user}-{hashlib.sha256(os.path.normcase(out.resolve()).encode()).hexdigest()[:16]}.lock"
-    handle = os.open(Path(tempfile.gettempdir()) / name, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    made = not out.exists()
+    out.mkdir(parents=True, exist_ok=True)
+    windows = os.name == "nt"  # it cannot lock a folder, so there a small file in it is locked
+    handle = os.open(out / ".render.lock", os.O_CREAT | os.O_RDWR) if windows else os.open(out, os.O_RDONLY)
     try:
         try:
-            if os.name == "nt":
+            if windows:
                 import msvcrt
                 msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
             else:
@@ -282,27 +282,73 @@ def alone(out):
         except OSError as e:
             raise OSError(f"another render is writing to {out}. Wait for it, or choose another folder") from e
         yield
+        made = False
     finally:
         os.close(handle)
+        if made:
+            with contextlib.suppress(OSError):
+                out.rmdir()  # only if it is still empty
 
 
-def publish(made, out, spare):
+def replaceable(names, out):
+    """A finished file may take the place of a file, never of a folder or a link."""
+    for name in names:
+        path = out / name
+        if path.is_symlink() or path.exists() and not path.is_file():
+            raise ValueError(f"{path} is not a file. Move it away first")
+
+
+class Unfinished(OSError):
+    """Files could not be put back. The message says where they are."""
+
+
+def publish(made, out, work):
     """Move finished files to the output folder. If one cannot be moved, the files that were there come back."""
-    out.mkdir(parents=True, exist_ok=True)
+    replaceable([file.name for file in made], out)
+    old = work / "old"
+    old.mkdir()
     done = []
     try:
         for file in made:
-            target, old = out / file.name, spare / file.name
+            target = out / file.name
             if target.exists():
-                os.replace(target, old)
-            done.append((target, old))
+                os.replace(target, old / file.name)
+            done.append(file.name)
             os.replace(file, target)
-    except BaseException:
-        for target, old in done:
-            target.unlink(missing_ok=True)
-            if old.exists():
-                os.replace(old, target)
+    except BaseException as first:
+        lost = []
+        for name in done:
+            try:
+                if (old / name).exists():
+                    os.replace(old / name, out / name)
+                else:
+                    (out / name).unlink(missing_ok=True)
+            except OSError:
+                lost.append(name)
+        if lost:
+            raise Unfinished(f"{first}. {', '.join(lost)} could not be put back; the earlier files are in {old}") from first
         raise
+
+
+def check_subtitles(board, jobs, versions, out):
+    """Both formats of a language share one subtitle file. It may not change while a video beside it stays as it was."""
+    for lang in dict.fromkeys(versions[name][0] for name in jobs):
+        file = out / f"subtitles.{lang}.srt"
+        others = [n for n, (other, _) in versions.items() if other == lang and n not in jobs and any((out / f"video.{n}.{kind}").exists() for kind in ("mp4", "html"))]
+        if others and not (file.is_file() and file.read_bytes() == studio.srt(board, lang).encode()):
+            raise ValueError(f"the subtitles in {lang} changed, so {', '.join(others)} in {out} would no longer match them. "
+                             f"Render these too: {' '.join('--only ' + n for n in (*jobs, *others))}")
+
+
+def make(page, board, jobs, new, subtitles):
+    """Every page, subtitle and video, in a folder of their own."""
+    studio.build(board, new)
+    for name, (lines, size) in jobs.items():  # every version is checked before the first long render
+        load(page, new / f"video.{name}.html", lines, size, subtitles=subtitles)
+    for name, (lines, size) in jobs.items():
+        target, begun = new / f"video.{name}.mp4", time.monotonic()
+        total, taken = render(page, new / f"video.{name}.html", lines, size, target, subtitles=subtitles)
+        print(f"{target.name}: {total / 30:.1f} s, {total} frames ({taken} photographed), made in {time.monotonic() - begun:.0f} s", flush=True)
 
 
 def main(argv=None):
@@ -336,28 +382,35 @@ def main(argv=None):
         out = Path(a.out).resolve()
         if out.exists() and not out.is_dir():
             raise ValueError(f"{out} is not a folder")
-        near = next(p for p in (out, *out.parents) if p.exists())  # on the same disk, so that finished files are moved and not copied
-        with alone(out), tempfile.TemporaryDirectory(prefix=".render-", dir=near, ignore_cleanup_errors=True) as work, chrome() as page:
-            new, spare = Path(work) / "new", Path(work) / "old"
-            spare.mkdir()
-            studio.build(board, new)
-            html = {name: new / f"video.{name}.html" for name in jobs}
-            for name, (lines, size) in jobs.items():  # every version is checked before the first long render
-                load(page, html[name], lines, size, subtitles=not a.no_subtitles)
-            for name, (lines, size) in jobs.items():
-                target, begun = new / f"video.{name}.mp4", time.monotonic()
-                total, taken = render(page, html[name], lines, size, target, subtitles=not a.no_subtitles)
-                print(f"{target.name}: {total / 30:.1f} s, {total} frames ({taken} photographed), made in {time.monotonic() - begun:.0f} s", flush=True)
-            made = [new / f"subtitles.{lang}.srt" for lang in dict.fromkeys(versions[name][0] for name in jobs)]
-            made += [new / f"video.{name}.{kind}" for name in jobs for kind in ("html", "mp4")]
-            for s in (*stops, signal.SIGINT):
-                signal.signal(s, signal.SIG_IGN)  # from here it takes a moment, and stopping halfway would mix old and new files
-            publish(made, out, spare)
-        print(f"{len(made)} files are ready in {a.out}")
+        made = [f"subtitles.{lang}.srt" for lang in dict.fromkeys(versions[name][0] for name in jobs)]
+        made += [f"video.{name}.{kind}" for name in jobs for kind in ("html", "mp4")]
+        with alone(out):
+            replaceable(made, out)
+            check_subtitles(board, jobs, versions, out)
+            for left in out.glob(".render-*"):  # from a render that was killed; no other one is running now
+                if not (left / "old").exists():
+                    shutil.rmtree(left, ignore_errors=True)
+            work = Path(tempfile.mkdtemp(prefix=".render-", dir=out))  # on the same disk, so that finished files are moved and not copied
+            keep = False
+            try:
+                with chrome() as page:
+                    make(page, board, jobs, work / "new", not a.no_subtitles)
+                for s in (*stops, signal.SIGINT):
+                    signal.signal(s, signal.SIG_IGN)  # from here it takes a moment, and stopping halfway would mix old and new files
+                publish([work / "new" / name for name in made], out, work)
+            except Unfinished:
+                keep = True
+                raise
+            finally:
+                if not keep:
+                    shutil.rmtree(work, ignore_errors=True)
     except KeyboardInterrupt:
         sys.exit("Stopped")
+    except Unfinished as e:
+        sys.exit(f"The output folder is incomplete: {e}")
     except (OSError, ValueError) as e:
-        sys.exit(f"Could not render: {e}\nNothing in the output folder was changed.")
+        sys.exit(f"Could not render: {e}\nThe files that were in the output folder are unchanged.")
+    print(f"{len(made)} files are ready in {a.out}")
 
 
 if __name__ == "__main__":

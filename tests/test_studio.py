@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -52,12 +53,14 @@ class Studio(unittest.TestCase):
     def test_a_storyboard_that_cannot_be_drawn_is_refused(self):
         name, bars = {"en": "A", "zh": "B"}, lambda *values: {"type": "bars", "data": [[{"en": "A", "zh": "B"}, v] for v in values]}  # noqa: E731
         for message, edits in {
-            "seconds must be": [{"seconds": x} for x in (-1, 0, float("inf"), float("nan"), 1e9, "3", True)],
+            "seconds must be": [{"seconds": x} for x in (-1, 0, float("inf"), float("nan"), 1e9, 10 ** 400, "3", True)],
             "bars need data": [{"visual": bars(1, x)} for x in (-3, float("nan"), "3", True)] + [{"visual": {"type": "bars", "data": x}} for x in ([], None, [["A", 1]])],
             "larger than 0": [{"visual": bars(0, 0)}],
             "steps need items": [{"visual": {"type": "steps", "items": x}} for x in ([], None, ["A"], [{"en": "A"}])],
             "orbit needs": [{"visual": {"type": "orbit", "count": x}} for x in (0, -1, 2.5, 500, None)],
             "bars, steps or orbit": [{"visual": {"type": "pie"}}],
+            "must be text": [{"title": {"en": 5, "zh": "B"}}, {"say": {"en": "A", "zh": 5}}],
+            "text is missing": [{"say": {"en": "A plain heater.", "zh": "  "}}],
             "are needed": [{"title": "A"}, {"say": None}, {"visual": []}],
         }.items():
             for edit in edits:
@@ -75,16 +78,19 @@ class Studio(unittest.TestCase):
         self.assertEqual(self.changed(lambda x: x.update(seconds=None, title=name, visual=bars(0, 2.5))), [])
 
     def test_labels_that_touch_or_are_too_small_are_refused(self):
-        long = {"en": "Conventional electric resistance heater", "zh": "普通电阻式电暖器"}
+        long = {"en": "Conventional electric resistance heater at home", "zh": "普通电阻式电暖器"}
         for visual in ({"type": "bars", "data": [[long, 1], [long, 3]]}, {"type": "steps", "items": [{"en": "Absorb " * 40, "zh": "吸热"}] * 3},
-                       {"type": "steps", "items": [{"en": "A", "zh": "B"}] * 40}):
+                       {"type": "steps", "items": [{"en": "A", "zh": "B"}] * 40}, {"type": "steps", "items": [{"en": "A", "zh": "B"}] * 6}):
             found = self.changed(lambda x: x.update(visual=visual, title={"en": "Title", "zh": "标题"}))
             self.assertTrue(found)
             self.assertTrue(all("labels in the picture do not fit" in f for f in found), found)
+        for names in (("Conventional", "Heat pump", "Hybrid"), ("Air source heat pump", "Gas heater")):  # these fit when drawn
+            visual = {"type": "bars", "data": [[{"en": n, "zh": "热泵"}, i + 1] for i, n in enumerate(names)]}
+            self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "Title", "zh": "标题"})), [])
 
     def test_every_fact_needs_a_source(self):
         self.assertEqual(s.sourced(BOARD), (3, 3))
-        for bad in (None, {}, "ENERGY STAR", {"name": " ", "url": "https://example.com/a"}, {"name": "A report"}, {"name": "A report", "url": "javascript:alert(1)"}):
+        for bad in (None, {}, "ENERGY STAR", {"name": " ", "url": "https://example.com/a"}, {"name": "A report"}, {"name": 2024, "url": "https://example.com/a"}, {"name": "A report", "url": 5}, {"name": "A report", "url": "javascript:alert(1)"}):
             found = self.changed(lambda x: x.update(source=bad))
             self.assertEqual(len(found), 1, bad)
             self.assertIn("scene 3: a fact needs a source", found[0])
@@ -154,28 +160,70 @@ class Render(unittest.TestCase):
 
     def test_files_are_changed_together_or_not_at_all(self):
         with tempfile.TemporaryDirectory() as d:
-            new, out, spare = (Path(d) / n for n in ("new", "out", "old"))
-            for folder in (new, out, spare):
-                folder.mkdir()
-            for name in "ab":
-                (new / name).write_text("new")
+            out = Path(d) / "out"
+            out.mkdir()
             (out / "a").write_text("old"), (out / "other").write_text("kept")
+            seen = lambda: {p.name: p.read_text() for p in out.iterdir()}  # noqa: E731
+
+            def work(n, *names):
+                folder = Path(d) / f"work{n}"
+                (folder / "new").mkdir(parents=True)
+                for name in names:
+                    (folder / "new" / name).write_text("new")
+                return folder
+            w = work(1, "a", "b")
             with self.assertRaises(OSError):
-                r.publish([new / "a", new / "b", new / "missing"], out, spare)
-            self.assertEqual({p.name: p.read_text() for p in out.iterdir()}, {"a": "old", "other": "kept"})
-            for name in "ab":
-                (new / name).write_text("new")
-            r.publish([new / "a", new / "b"], out, spare)
-            self.assertEqual({p.name: p.read_text() for p in out.iterdir()}, {"a": "new", "b": "new", "other": "kept"})
+                r.publish([w / "new" / n for n in ("a", "b", "missing")], out, w)
+            self.assertEqual(seen(), {"a": "old", "other": "kept"})
+
+            # If even the way back fails, the earlier file is kept and the message says where.
+            w, real = work(2, "a"), os.replace
+            with mock.patch.object(r.os, "replace", lambda a, b: real(a, b) if Path(b).parent.name == "old" else (_ for _ in ()).throw(OSError("disk"))):
+                with self.assertRaisesRegex(r.Unfinished, "a could not be put back; the earlier files are in .*old"):
+                    r.publish([w / "new" / "a"], out, w)
+            self.assertEqual((w / "old" / "a").read_text(), "old")
+            os.replace(w / "old" / "a", out / "a")
+
+            w = work(3, "a", "b")
+            r.publish([w / "new" / n for n in "ab"], out, w)
+            self.assertEqual(seen(), {"a": "new", "b": "new", "other": "kept"})
+
+    def test_a_folder_or_link_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "video.en.16x9.mp4").mkdir()
+            (Path(d) / "video.en.16x9.mp4" / "KEEP.txt").write_text("mine")
+            result = subprocess.run([sys.executable, str(ROOT / "render.py"), str(ROOT / "examples" / "storyboard.json"), d],
+                                    capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CHROME": sys.executable, "FFMPEG": sys.executable})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("is not a file. Move it away first", result.stderr)
+            self.assertEqual([str(p.relative_to(d)) for p in Path(d).rglob("*.txt")], [os.path.join("video.en.16x9.mp4", "KEEP.txt")])
+
+    def test_shared_subtitles_never_leave_a_video_behind(self):
+        versions = {f"en.{f}": ("en", f) for f in ("16x9", "9x16")}
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            r.check_subtitles(BOARD, {"en.16x9": 0}, versions, out)  # an empty folder
+            (out / "video.en.9x16.mp4").write_text("old")
+            (out / "subtitles.en.srt").write_text(s.srt(BOARD, "en"), encoding="utf-8", newline="\n")
+            r.check_subtitles(BOARD, {"en.16x9": 0}, versions, out)  # the same subtitles
+            changed = copy.deepcopy(BOARD)
+            changed["scenes"][0]["say"]["en"] = "Something else."
+            with self.assertRaisesRegex(ValueError, "--only en.16x9 --only en.9x16"):
+                r.check_subtitles(changed, {"en.16x9": 0}, versions, out)
+            r.check_subtitles(changed, dict.fromkeys(versions, 0), versions, out)
 
     def test_two_renders_cannot_write_to_one_folder(self):
         with tempfile.TemporaryDirectory() as d:
             script = "import render, sys, pathlib\nwith render.alone(pathlib.Path(sys.argv[1])): print('in')"
-            second = lambda folder: subprocess.run([sys.executable, "-c", script, folder], capture_output=True, text=True, cwd=ROOT)  # noqa: E731
+            second = lambda folder, **env: subprocess.run([sys.executable, "-c", script, folder], capture_output=True, text=True, cwd=ROOT, env={**os.environ, **env})  # noqa: E731
             with r.alone(Path(d)):
                 self.assertIn("another render is writing", second(d).stderr)
+                self.assertIn("another render is writing", second(d, TMPDIR=str(ROOT)).stderr)  # the lock does not depend on the settings
                 self.assertEqual(second(d + "/other").stdout.strip(), "in")
             self.assertEqual(second(d).stdout.strip(), "in")
+            with self.assertRaises(ValueError), r.alone(Path(d) / "new"):
+                raise ValueError
+            self.assertFalse((Path(d) / "new").exists())
 
     @unittest.skipIf(os.name == "nt" or missing_program() and not os.environ.get("RENDER_TESTS"), missing_program() or "uses a shell script")
     def test_a_failed_render_changes_nothing(self):
@@ -189,9 +237,9 @@ class Render(unittest.TestCase):
                                     capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FFMPEG": str(broken), "TMPDIR": str(temp)})
             self.assertEqual(result.returncode, 1)
             self.assertIn("broken on purpose", result.stderr)
-            self.assertIn("Nothing in the output folder was changed", result.stderr)
+            self.assertIn("files that were in the output folder are unchanged", result.stderr)
             self.assertEqual({p.name: p.read_text() for p in out.iterdir()}, dict.fromkeys(("video.en.16x9.mp4", "video.en.16x9.html", "subtitles.en.srt"), "old"))
-            self.assertEqual([p.suffix for p in temp.iterdir()], [".lock"])  # Chrome left nothing behind
+            self.assertEqual(list(temp.iterdir()), [])  # Chrome left nothing behind
 
     @unittest.skipIf(os.name == "nt" or missing_program() and not os.environ.get("RENDER_TESTS"), missing_program() or "Windows has no SIGTERM")
     def test_stopping_twice_in_a_row_cleans_up(self):
