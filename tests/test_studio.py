@@ -8,12 +8,14 @@ sys.path.insert(0, str(ROOT))
 
 import contextlib  # noqa: E402
 import copy  # noqa: E402
+import io  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import socket  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
+import tracemalloc  # noqa: E402
 
 import render as r  # noqa: E402
 import studio as s  # noqa: E402
@@ -82,7 +84,7 @@ class Studio(unittest.TestCase):
             self.assertEqual(s.shown(value), text)
         visual = {"type": "bars", "data": [[{"en": "A", "zh": "B"}, 1234567]]}
         self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "1,234,567 sold", "zh": "1234567"})), [])
-        for title, found in (("-1 today", ["-1"]), ("\N{MINUS SIGN}1", ["-1"]), ("2020-2025", ["2020", "2025"]), ("A4", ["4"]), ("1,234.5", ["1234.5"])):
+        for title, found in (("-1 today", ["-1"]), ("\N{MINUS SIGN}1", ["-1"]), ("2020-2025", ["2020", "2025"]), ("A4", ["4"]), ("降到-5", ["-5"]), ("Profit -$5", ["-5"]), ("$5", ["5"]), ("1,234.5", ["1234.5"])):
             self.assertEqual(s.numbers(title), found)
         self.assertIn("not in the chart", self.changed(lambda x: x.update(visual=visual, title={"en": "-1234567", "zh": "B"}))[0])
         self.assertIn(">1234567<", s.visual(visual, 1280, 720, "en"))
@@ -104,7 +106,7 @@ class Studio(unittest.TestCase):
             found = self.changed(lambda x: x.update(visual=visual, title={"en": "Title", "zh": "标题"}))
             self.assertTrue(found)
             self.assertTrue(all("labels in the picture do not fit" in f or "too short" in f for f in found) and "do not fit" in str(found), found)
-        for names in (("Conventional", "Heat pump", "Hybrid"), ("Air source heat pump", "Gas heater")):  # these fit when drawn
+        for names in (("Conventional", "Heat pump", "Hybrid"), ("Air source heat pump", "Gas heater"), ("Electricity", "Gas", "Oil", "Wood"), ("Coal", "Natural gas", "Wind", "Solar")):  # these fit when drawn
             visual = {"type": "bars", "data": [[{"en": n, "zh": "热泵"}, i + 1] for i, n in enumerate(names)]}
             self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "Title", "zh": "标题"})), [])
 
@@ -138,6 +140,13 @@ class Studio(unittest.TestCase):
         b = copy.deepcopy(BOARD)
         b["scenes"][0]["say"]["en"] = "<script>alert(1)</script> is shown as text"
         self.assertNotIn("<script>alert", s.page(b, "en", "16:9"))
+
+
+def mp4(comment):
+    """The part of an MP4 file that holds its comment."""
+    box = lambda name, data: (len(data) + 8).to_bytes(4, "big") + name + data  # noqa: E731
+    data = box(b"\xa9cmt", box(b"data", b"\0\0\0\1\0\0\0\0" + comment.encode()))
+    return box(b"ftyp", b"isom") + box(b"moov", box(b"mvhd", b"\0" * 20) + box(b"udta", box(b"meta", b"\0" * 4 + box(b"ilst", data))))
 
 
 class Render(unittest.TestCase):
@@ -223,7 +232,7 @@ class Render(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d)
             r.check_subtitles(BOARD, {"en.16x9": 0}, versions, out)  # an empty folder
-            (out / "video.en.9x16.mp4").write_text("... " + s.mark(BOARD, "en"))
+            (out / "video.en.9x16.mp4").write_bytes(mp4(s.mark(BOARD, "en", "9:16")))
             (out / "video.en.9x16.html").write_text(s.page(BOARD, "en", "9:16"), encoding="utf-8")
             r.check_subtitles(BOARD, {"en.16x9": 0}, versions, out)  # the same subtitles
             changed = copy.deepcopy(BOARD)
@@ -234,11 +243,45 @@ class Render(unittest.TestCase):
             s.build(changed, out)  # new pages and subtitles do not make the old video new
             with self.assertRaisesRegex(ValueError, "--only en.16x9 --only en.9x16"):
                 r.check_subtitles(changed, {"en.16x9": 0}, versions, out)
+            (out / "video.en.9x16.mp4").write_bytes(mp4(s.mark(BOARD, "en", "9:16")) + s.mark(changed, "en", "9:16").encode())  # only the comment field counts
+            self.assertEqual(s.outdated(changed, "en", out), {"en.9x16": "subtitles"})
+            (out / "video.en.9x16.mp4").write_bytes(mp4(s.mark(changed, "en", "9:16")))
+            self.assertEqual(s.outdated(changed, "en", out), {})
+            other = copy.deepcopy(changed)
+            other["scenes"][0]["title"]["en"] = "Another title"
+            s.build(other, out)  # the same narration under another picture
+            self.assertEqual(s.outdated(other, "en", out), {"en.9x16": "picture"})
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                r.check_subtitles(other, {"en.16x9": 0}, versions, out)
+            self.assertIn("en.9x16 in", said.getvalue())
+            s.build(changed, out)
+            with open(out / "long.mp4", "wb") as f:  # a long video is not read into memory
+                f.write(b"\0\0\0\1mdat" + (50_000_000).to_bytes(8, "big"))
+                f.seek(50_000_000)
+                f.write(mp4("far away"))
+            tracemalloc.start()
+            self.assertEqual(s.comment(out / "long.mp4"), "far away")
+            self.assertLess(tracemalloc.get_traced_memory()[1], 1e6)
+            tracemalloc.stop()
+            for broken in (b"", b"old", mp4("x")[:40], b"\0\0\0\3moov", b"\0" * 4 + b"moov"):
+                (out / "video.en.9x16.mp4").write_bytes(broken)
+                self.assertIsNone(s.comment(out / "video.en.9x16.mp4"))
             (out / "video.en.9x16.mp4").unlink()
             r.check_subtitles(changed, {"en.16x9": 0}, versions, out)
             (out / "video.en.9x16.html").write_text(s.page(BOARD, "en", "9:16"), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "does not make that version"):  # a format that left the storyboard
                 r.check_subtitles(changed, {"en.16x9": 0}, {"en.16x9": ("en", "16:9")}, out)
+
+    def test_files_left_by_a_cut_off_render_are_mentioned_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / ".render-x" / "old").mkdir(parents=True)
+            (Path(d) / ".render-x" / r.MARK).touch()
+            (Path(d) / "video.en.9x16.mp4").write_bytes(mp4("other subtitles"))
+            result = subprocess.run([sys.executable, str(ROOT / "render.py"), str(ROOT / "examples" / "storyboard.json"), d, "--only", "en.16x9"],
+                                    capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CHROME": sys.executable, "FFMPEG": sys.executable})
+            self.assertIn("was made with other subtitles", result.stderr)
+            self.assertRegex(result.stderr, r"The files from before it are in .*\.render-x.old")
+            self.assertTrue((Path(d) / ".render-x" / "old").exists())
 
     def test_two_renders_cannot_write_to_one_folder(self):
         with tempfile.TemporaryDirectory() as d:
@@ -331,10 +374,10 @@ class Render(unittest.TestCase):
             total, taken = again(video)
             self.assertEqual(total, 180)
             self.assertLess(taken, 160)
-            self.assertNotIn(s.mark(board, "en").encode(), video.read_bytes())
+            self.assertIsNone(s.comment(video) or None)
             again(Path(d) / "b.mp4")
-            r.render(page, html, lines, (1280, 720), Path(d) / "e.mp4", scale=.25, mark=s.mark(board, "en"))
-            self.assertIn(s.mark(board, "en").encode(), (Path(d) / "e.mp4").read_bytes())
+            r.render(page, html, lines, (1280, 720), Path(d) / "e.mp4", scale=.25, mark=s.mark(board, "en", "16:9"))
+            self.assertEqual(s.comment(Path(d) / "e.mp4"), s.mark(board, "en", "16:9"))
             self.assertEqual(video.read_bytes(), (Path(d) / "b.mp4").read_bytes())
 
             # A frame depends on its time only, not on what was shown before; and no two moments of a movement are the same.

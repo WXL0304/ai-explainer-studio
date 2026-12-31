@@ -309,7 +309,10 @@ def publish(made, out, work):
 def check_subtitles(board, jobs, versions, out):
     """Both formats of a language share one subtitle file. It may not change while a video beside it stays as it was."""
     for lang in dict.fromkeys(versions[name][0] for name in jobs):
-        others = [n for n in studio.outdated(board, lang, out) if n not in jobs]
+        old = {n: why for n, why in studio.outdated(board, lang, out).items() if n not in jobs}
+        others = [n for n, why in old.items() if why == "subtitles"]
+        if behind := [n for n in old if n not in others]:
+            print(f"Note: {', '.join(behind)} in {out} still shows an earlier picture. Render it too if it should match", file=sys.stderr)
         if gone := [n for n in others if n not in versions]:
             raise ValueError(f"{', '.join(gone)} in {out} was made with other subtitles, and this storyboard does not make that version. "
                              "Move its files away, or use another folder")
@@ -325,7 +328,7 @@ def make(page, board, jobs, versions, new, subtitles):
         load(page, new / f"video.{name}.html", lines, size, subtitles=subtitles)
     for name, (lines, size) in jobs.items():
         target, begun = new / f"video.{name}.mp4", time.monotonic()
-        total, taken = render(page, new / f"video.{name}.html", lines, size, target, subtitles=subtitles, mark=studio.mark(board, versions[name][0]))
+        total, taken = render(page, new / f"video.{name}.html", lines, size, target, subtitles=subtitles, mark=studio.mark(board, *versions[name]))
         print(f"{target.name}: {total / 30:.1f} s, {total} frames ({taken} photographed), made in {time.monotonic() - begun:.0f} s", flush=True)
 
 
@@ -364,14 +367,14 @@ def main(argv=None):
         made = [f"subtitles.{lang}.srt" for lang in dict.fromkeys(versions[name][0] for name in jobs)]
         made += [f"video.{name}.{kind}" for name in jobs for kind in ("html", "mp4")]
         with studio.alone(out):
-            replaceable(made, out)
-            check_subtitles(board, jobs, versions, out)
             for left in out.glob(".render-*"):  # from a render that was killed; no other one is running now
                 if (left / MARK).is_file() and not left.is_symlink():
                     if (left / "old").exists():
                         print(f"An earlier render was cut off while it replaced files. The files from before it are in {left / 'old'}", file=sys.stderr)
                     else:
                         shutil.rmtree(left, ignore_errors=True)
+            replaceable(made, out)
+            check_subtitles(board, jobs, versions, out)
             work = Path(tempfile.mkdtemp(prefix=".render-", dir=out))  # on the same disk, so that finished files are moved and not copied
             keep = False
             (work / MARK).touch()

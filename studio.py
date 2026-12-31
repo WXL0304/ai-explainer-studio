@@ -52,9 +52,9 @@ def srt(board, lang):
     return "\n".join(f"{i}\n{stamp(a)} --> {stamp(b - .1)}\n{s['say'][lang]}\n" for i, (a, b, s) in enumerate(timeline(board, lang), 1))
 
 
-def width(text, size):
+def width(text, size, latin=.58):
     """Rough text width: full-width characters take one em, others a little over half."""
-    return sum(1.0 if ord(c) > 0x2E80 else .58 for c in text) * size
+    return sum(1.0 if ord(c) > 0x2E80 else latin for c in text) * size
 
 
 def title_size(text, w, size=64):
@@ -92,7 +92,7 @@ def shown(value):
 def numbers(title):
     """The numbers in a title. A minus sign counts, but not the dash in 2020-2025; 1,234 is 1234."""
     title = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", title).replace("\N{MINUS SIGN}", "-")
-    return re.findall(r"(?:(?<![\w%.)])-)?\d+(?:\.\d+)?", title)
+    return [re.sub(r"[^-\d.]", "", x) for x in re.findall(r"(?:(?<![A-Za-z\d%.)])-[$€£¥]?)?\d+(?:\.\d+)?", title)]
 
 
 def motion(v):
@@ -154,8 +154,10 @@ def crowded(v, lang, fmt):
     """Would labels in this picture touch each other, or be too small to read?"""
     w, h = SIZES[fmt]
     if v["type"] == "bars":
-        room = (w - 2 * MARGIN) / len(v["data"]) / .85  # width() is generous, and only a clear overlap should stop the build
-        return any(max(width(name[lang], 28), width(shown(value), 34)) > room for name, value in v["data"])
+        step = (w - 2 * MARGIN) / len(v["data"])
+        for row in ([width(name[lang], 28, .5) for name, _ in v["data"]], [width(shown(value), 34, .5) for _, value in v["data"]]):
+            if any(a + b > 2 * step for a, b in zip(row, row[1:])) or max(row[0], row[-1]) > step + 2 * MARGIN:  # a neighbour, or the edge
+                return True
     if v["type"] == "steps":
         box = step_box(len(v["items"]), w, h)
         return box < 48 or h > w and len(v["items"]) > 5 or any(step_size(item[lang], box) < SMALLEST for item in v["items"])
@@ -282,22 +284,48 @@ draw(); requestAnimationFrame(tick);
 """
 
 
-def mark(board, lang):
-    """Written into each MP4, to tell later whether it belongs to the same subtitles."""
-    return "subtitles " + hashlib.sha256(srt(board, lang).encode()).hexdigest()
+def mark(board, lang, fmt):
+    """Written into each MP4, to tell later which subtitles and which page it was made from."""
+    return " ".join(f"{name} {hashlib.sha256(text.encode()).hexdigest()}" for name, text in (("subtitles", srt(board, lang)), ("page", page(board, lang, fmt))))
+
+
+def comment(video):
+    """The comment field of an MP4 file, or None. An MP4 is a tree of boxes, each with its length and a name of four letters.
+    Only the way to the comment is read, not the video itself."""
+    with open(video, "rb") as f:
+        at, end = 0, os.fstat(f.fileno()).st_size
+        for wanted, skip in ((b"moov", 0), (b"udta", 0), (b"meta", 4), (b"ilst", 0), (b"\xa9cmt", 0), (b"data", 8)):  # skip: a version and flags
+            while True:
+                f.seek(at)
+                head = f.read(16)
+                size, start = int.from_bytes(head[:4], "big"), at + 8
+                if size == 1:  # a long box has its length after its name
+                    size, start = int.from_bytes(head[8:], "big"), at + 16
+                after = at + size if size else end  # 0: until the end
+                if not start <= after <= end:
+                    return None
+                if head[4:8] == wanted:
+                    break
+                at = after
+            at, end = start + skip, after
+        f.seek(at)
+        return f.read(min(max(end - at, 0), 1000)).decode("utf-8", "replace")
 
 
 def outdated(board, lang, out):
-    """The versions in a folder whose video or page was made with other subtitles than this storyboard has now."""
+    """The versions in a folder that were made from another storyboard: {name: "subtitles" or "picture"}, whichever differs."""
     told = lambda html: re.findall(r'data-end="(.*?)"|<p hidden>(.*?)(?:<small>|</p>)', html, re.S)  # noqa: E731
-    out_of_step = []
+    found = {}
     for fmt in SIZES:
-        name = f"{lang}.{fmt.replace(':', 'x')}"
+        name, now = f"{lang}.{fmt.replace(':', 'x')}", page(board, lang, fmt)
         video, html = out / f"video.{name}.mp4", out / f"video.{name}.html"
-        if video.is_file() and mark(board, lang).encode() not in video.read_bytes() or \
-                html.is_file() and told(html.read_text(encoding="utf-8", errors="replace")) != told(page(board, lang, fmt)):
-            out_of_step.append(name)
-    return out_of_step
+        made, wanted = comment(video) if video.is_file() else None, mark(board, lang, fmt)
+        there = html.read_text(encoding="utf-8", errors="replace") if html.is_file() else now
+        if video.is_file() and (made or "").split()[:2] != wanted.split()[:2] or told(there) != told(now):
+            found[name] = "subtitles"
+        elif video.is_file() and made != wanted or there != now:
+            found[name] = "picture"
+    return found
 
 
 @contextlib.contextmanager
@@ -305,7 +333,12 @@ def alone(out):
     """Only one program at a time may write to a folder. The system ends the lock with the program, however that ends."""
     busy = f"another render is writing to {out}. Wait for it, or choose another folder"
     made, mine = not out.exists(), False
-    out.mkdir(parents=True, exist_ok=True)
+    if not made and not out.is_dir():
+        raise OSError(f"{out} is not a folder")
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except FileExistsError as e:
+        raise OSError(busy) from e  # it came and went again just now
     windows = os.name == "nt"  # it cannot lock a folder, so there a small file in it is locked
     path = out / ".render.lock" if windows else out
     try:
@@ -361,7 +394,7 @@ def main():
         out = Path(sys.argv[2]).resolve()
         with alone(out):
             made = build(board, out)
-            old = [name for lang in board["languages"] for name in outdated(board, lang, out)]
+            old = {name: why for lang in board["languages"] for name, why in outdated(board, lang, out).items()}
     except (OSError, ValueError, KeyError, RecursionError) as e:
         sys.exit(f"Could not build: {e}")
     for lang in board["languages"]:
@@ -369,7 +402,7 @@ def main():
     print("sources: {} of {} factual scenes".format(*sourced(board)))
     print("\n".join(made))
     if old:
-        print(f"These no longer match the subtitles: {', '.join(old)}. Run render.py again")
+        print(f"Made from an earlier storyboard: {', '.join(f'{name} (other {why})' for name, why in old.items())}. Run render.py again")
 
 
 if __name__ == "__main__":
