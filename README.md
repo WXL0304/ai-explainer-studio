@@ -33,7 +33,7 @@ python render.py examples/storyboard.json out
 
 This writes four silent 1080p videos with burned-in subtitles. `--only en.16x9` makes one version. `--no-subtitles` leaves the narration out, so you can upload the `.srt` file separately; the sources stay in the picture. If a program is not found, set `CHROME` or `FFMPEG` to its path.
 
-The videos, pages and subtitles are made in a hidden folder and moved to the output folder together at the end. If a render fails or is stopped, the files that were there stay as they were. `--only` changes only the files of that version; if the other format was made with other subtitles, it must be rendered too, because both share one subtitle file. Each video carries a mark in its comment field that tells which subtitles and which page it was made from. `studio.py` names the videos that are out of date, and `--only` names those that still show an earlier picture. A folder or link with the name of a video is never replaced. If the program is killed outright (`kill -9`), a hidden `.render-` folder stays until the next render, and if that happened during the final move, old and new files can be mixed; the next render then says where the old ones are. The power going off has the same effect. After `kill -9` the hidden browser may have to be closed by hand. Two renders can run at once in different folders; a second one for the same folder is refused, and so is `studio.py` while a render runs.
+The videos, pages and subtitles are made in a hidden folder and moved to the output folder together at the end. If a render fails or is stopped, the files that were there stay as they were. `--only` changes only the files of that version; if the other format was made with other subtitles, it must be rendered too, because both share one subtitle file. Each video carries a mark in its comment field that tells which subtitles and which page it was made from. `studio.py` names the videos that are out of date, and `--only` names those that still show an earlier picture. A folder or link with the name of an output file is never replaced. If the program is killed outright (`kill -9`), a hidden `.render-` folder stays until the next render, and if that happened during the final move, old and new files can be mixed; the next render then says where the old ones are. The power going off has the same effect. After `kill -9` the hidden browser may have to be closed by hand. Two renders can run at once in different folders; a second one for the same folder is refused, and so is `studio.py` while a render runs.
 
 ## How it works
 
@@ -129,6 +129,7 @@ Where points were lost, and how to win them back:
 
 - This demo has no sound. MP4 videos are silent.
 - Videos made on two computers can differ slightly, because fonts and browser versions differ.
+- Videos of several minutes have not been tested for speed.
 - `render.py` has not been run on Windows or macOS, or with Edge.
 - Text width is estimated, so very unusual fonts could still overflow in the web pages. `render.py` measures the drawn text and stops if labels cover each other.
 - It has three kinds of visual: bars, steps and orbit.

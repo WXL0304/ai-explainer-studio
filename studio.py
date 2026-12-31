@@ -90,9 +90,10 @@ def shown(value):
 
 
 def numbers(title):
-    """The numbers in a title. A minus sign counts, but not the dash in 2020-2025; 1,234 is 1234."""
+    """The numbers in a title. A minus sign counts after a space or an opening mark, and after words such as 到.
+    A dash in 2020-2025, 5年-10年 or Plan-3 is not one. 1,234 is 1234."""
     title = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", title).replace("\N{MINUS SIGN}", "-")
-    return [re.sub(r"[^-\d.]", "", x) for x in re.findall(r"(?:(?<![A-Za-z\d%.)])-[$€£¥]?)?\d+(?:\.\d+)?", title)]
+    return [re.sub(r"[^-\d.]", "", x) for x in re.findall(r"(?:(?:^|(?<=[\s(（\[:：,，、=$€£¥到至为是达]))-[$€£¥]?)?\d+(?:\.\d+)?", title)]
 
 
 def motion(v):
@@ -155,9 +156,12 @@ def crowded(v, lang, fmt):
     w, h = SIZES[fmt]
     if v["type"] == "bars":
         step = (w - 2 * MARGIN) / len(v["data"])
-        for row in ([width(name[lang], 28, .5) for name, _ in v["data"]], [width(shown(value), 34, .5) for _, value in v["data"]]):
-            if any(a + b > 2 * step for a, b in zip(row, row[1:])) or max(row[0], row[-1]) > step + 2 * MARGIN:  # a neighbour, or the edge
-                return True
+        top = max(value for _, value in v["data"])
+        names = [(width(name[lang], 28, .5), 0) for name, _ in v["data"]]
+        values = [(width(shown(value), 34, .5), h * .34 * value / top) for _, value in v["data"]]  # each stands on its bar
+        for row in (names, values):
+            if any(a + b > 2 * step and abs(y - z) < 34 for (a, y), (b, z) in zip(row, row[1:])) or max(row[0][0], row[-1][0]) > step + 2 * MARGIN:
+                return True  # it touches the next one, or the edge
     if v["type"] == "steps":
         box = step_box(len(v["items"]), w, h)
         return box < 48 or h > w and len(v["items"]) > 5 or any(step_size(item[lang], box) < SMALLEST for item in v["items"])
@@ -320,7 +324,7 @@ def outdated(board, lang, out):
         name, now = f"{lang}.{fmt.replace(':', 'x')}", page(board, lang, fmt)
         video, html = out / f"video.{name}.mp4", out / f"video.{name}.html"
         made, wanted = comment(video) if video.is_file() else None, mark(board, lang, fmt)
-        there = html.read_text(encoding="utf-8", errors="replace") if html.is_file() else now
+        there = html.read_bytes().decode("utf-8", "replace") if html.is_file() else now
         if video.is_file() and (made or "").split()[:2] != wanted.split()[:2] or told(there) != told(now):
             found[name] = "subtitles"
         elif video.is_file() and made != wanted or there != now:
@@ -367,20 +371,28 @@ def alone(out):
         os.close(handle)
 
 
+def replaceable(names, out):
+    """A finished file may take the place of a file, never of a folder or a link."""
+    for name in names:
+        path = out / name
+        if path.is_symlink() or path.exists() and not path.is_file():
+            raise ValueError(f"{path} is not a file. Move it away first")
+
+
 def build(board, out):
     problems = check(board)
     if problems:
         raise ValueError("fix the storyboard first:\n  " + "\n  ".join(problems))
+    files = {}
+    for lang in board["languages"]:
+        files[f"subtitles.{lang}.srt"] = srt(board, lang).encode()
+        files.update({f"video.{lang}.{fmt.replace(':', 'x')}.html": page(board, lang, fmt).encode() for fmt in board["formats"]})
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    made = []
-    for lang in board["languages"]:
-        files = [(f"subtitles.{lang}.srt", srt(board, lang))]
-        files += [(f"video.{lang}.{fmt.replace(':', 'x')}.html", page(board, lang, fmt)) for fmt in board["formats"]]
-        for name, text in files:
-            (out / name).write_text(text, encoding="utf-8", newline="\n")
-            made.append(name)
-    return made
+    replaceable(files, out)
+    for name, data in files.items():  # only now, when every text is complete
+        (out / name).write_bytes(data)
+    return list(files)
 
 
 def main():

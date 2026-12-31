@@ -260,18 +260,12 @@ def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True, m
             if failed:
                 log.seek(0)
                 raise OSError(f"FFmpeg failed: {log.read().decode(errors='replace').strip()[-300:] or 'no message was given'}")
+        if not part.is_file():
+            raise OSError("FFmpeg made no video and gave no message")
         part.replace(target)
     finally:
         part.unlink(missing_ok=True)
     return total, taken
-
-
-def replaceable(names, out):
-    """A finished file may take the place of a file, never of a folder or a link."""
-    for name in names:
-        path = out / name
-        if path.is_symlink() or path.exists() and not path.is_file():
-            raise ValueError(f"{path} is not a file. Move it away first")
 
 
 class Unfinished(OSError):
@@ -280,7 +274,7 @@ class Unfinished(OSError):
 
 def publish(made, out, work):
     """Move finished files to the output folder. If one cannot be moved, the files that were there come back."""
-    replaceable([file.name for file in made], out)
+    studio.replaceable([file.name for file in made], out)
     old = work / "old"
     old.mkdir()
     done = []
@@ -373,7 +367,7 @@ def main(argv=None):
                         print(f"An earlier render was cut off while it replaced files. The files from before it are in {left / 'old'}", file=sys.stderr)
                     else:
                         shutil.rmtree(left, ignore_errors=True)
-            replaceable(made, out)
+            studio.replaceable(made, out)
             check_subtitles(board, jobs, versions, out)
             work = Path(tempfile.mkdtemp(prefix=".render-", dir=out))  # on the same disk, so that finished files are moved and not copied
             keep = False

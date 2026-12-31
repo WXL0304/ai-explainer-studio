@@ -84,7 +84,7 @@ class Studio(unittest.TestCase):
             self.assertEqual(s.shown(value), text)
         visual = {"type": "bars", "data": [[{"en": "A", "zh": "B"}, 1234567]]}
         self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "1,234,567 sold", "zh": "1234567"})), [])
-        for title, found in (("-1 today", ["-1"]), ("\N{MINUS SIGN}1", ["-1"]), ("2020-2025", ["2020", "2025"]), ("A4", ["4"]), ("降到-5", ["-5"]), ("Profit -$5", ["-5"]), ("$5", ["5"]), ("1,234.5", ["1234.5"])):
+        for title, found in (("-1 today", ["-1"]), ("\N{MINUS SIGN}1", ["-1"]), ("2020-2025", ["2020", "2025"]), ("A4", ["4"]), ("5年-10年", ["5", "10"]), ("5°-10°", ["5", "10"]), ("方案-3", ["3"]), ("Café-3", ["3"]), ("Loss: -3 (-4)", ["-3", "-4"]), ("降到-5", ["-5"]), ("Profit -$5", ["-5"]), ("$5", ["5"]), ("1,234.5", ["1234.5"])):
             self.assertEqual(s.numbers(title), found)
         self.assertIn("not in the chart", self.changed(lambda x: x.update(visual=visual, title={"en": "-1234567", "zh": "B"}))[0])
         self.assertIn(">1234567<", s.visual(visual, 1280, 720, "en"))
@@ -109,6 +109,33 @@ class Studio(unittest.TestCase):
         for names in (("Conventional", "Heat pump", "Hybrid"), ("Air source heat pump", "Gas heater"), ("Electricity", "Gas", "Oil", "Wood"), ("Coal", "Natural gas", "Wind", "Solar")):  # these fit when drawn
             visual = {"type": "bars", "data": [[{"en": n, "zh": "热泵"}, i + 1] for i, n in enumerate(names)]}
             self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "Title", "zh": "标题"})), [])
+
+        values = [74280012, 28550224, 22, 56.99, 42.54, 28.07]  # long numbers side by side, but at different heights
+        chart = lambda values: {"type": "bars", "data": [[{"en": "A", "zh": "B"}, x] for x in values]}  # noqa: E731
+        self.assertFalse(s.crowded(chart(values), "en", "16:9"))
+        self.assertTrue(s.crowded(chart([74280012, 74280011] * 5), "en", "16:9"))
+
+    def test_nothing_is_written_if_one_file_cannot_be(self):
+        for edit in ({"title": {"en": "A \ud800", "zh": "B"}}, None):
+            with tempfile.TemporaryDirectory() as d:
+                board, kept, page = copy.deepcopy(BOARD), Path(d) / "kept", Path(d) / "video.en.16x9.html"
+                kept.write_text("mine")
+                if edit:
+                    board["scenes"][2].update(edit)
+                    page.write_text("old")
+                else:
+                    page.mkdir()
+                with self.assertRaises(ValueError):
+                    s.build(board, d)
+                self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["kept", "video.en.16x9.html"])
+                self.assertEqual(page.read_text() if edit else "old", "old")
+
+    def test_line_breaks_in_a_text_do_not_look_like_a_change(self):
+        board = copy.deepcopy(BOARD)
+        board["scenes"][2]["say"]["en"] = "First line.\r\nSecond line."
+        with tempfile.TemporaryDirectory() as d:
+            s.build(board, d)
+            self.assertEqual(s.outdated(board, "en", Path(d)), {})
 
     def test_every_fact_needs_a_source(self):
         self.assertEqual(s.sourced(BOARD), (3, 3))
