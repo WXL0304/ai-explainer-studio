@@ -9,6 +9,7 @@ import math
 import re
 import sys
 from html import escape
+from decimal import Decimal
 from pathlib import Path
 
 SIZES = {"16:9": (1280, 720), "9:16": (720, 1280)}
@@ -61,11 +62,21 @@ def has_source(scene):
     src = scene.get("source")
     if not isinstance(src, dict) or not all(isinstance(src.get(k), str) for k in ("name", "url")):
         return False
-    return bool(src["name"].strip()) and bool(re.match(r"https?://[^\s/]+\.", src["url"]))
+    return visible(src["name"]) and bool(re.match(r"https?://[^\s/]+\.", src["url"]))
 
 
 def number(x, low, high):
     return type(x) in (int, float) and low <= x <= high  # false for nan
+
+
+def visible(text):
+    """False for text that would leave the screen empty, such as spaces or zero-width characters."""
+    return any(c.isprintable() and not c.isspace() for c in text)
+
+
+def shown(value):
+    """A chart value as it is drawn: every digit, never 1.2e+06."""
+    return format(Decimal(f"{value:.15g}"), "f")
 
 
 def step_size(text, box):
@@ -86,7 +97,7 @@ def form(board):
         chosen = board.get(key)
         if not isinstance(chosen, list) or not chosen or not all(isinstance(x, str) and x in allowed for x in chosen) or len(set(chosen)) < len(chosen):
             return [f"{key}: choose one or more of {', '.join(allowed)}, each once"]
-    text = lambda x: isinstance(x, dict) and all(isinstance(x.get(lang), str) and x[lang].strip() for lang in langs)  # noqa: E731
+    text = lambda x: isinstance(x, dict) and all(isinstance(x.get(lang), str) and visible(x[lang]) for lang in langs)  # noqa: E731
     if not text(board.get("name")):
         return ["name: text is missing"]
     if not isinstance(scenes, list) or not scenes:
@@ -123,7 +134,7 @@ def crowded(v, lang, fmt):
     w, h = SIZES[fmt]
     if v["type"] == "bars":
         room = (w - 2 * MARGIN) / len(v["data"]) / .85  # width() is generous, and only a clear overlap should stop the build
-        return any(max(width(name[lang], 28), width(f"{value:g}", 34)) > room for name, value in v["data"])
+        return any(max(width(name[lang], 28), width(shown(value), 34)) > room for name, value in v["data"])
     if v["type"] == "steps":
         box = step_box(len(v["items"]), w, h)
         return box < 48 or h > w and len(v["items"]) > 5 or any(step_size(item[lang], box) < SMALLEST for item in v["items"])
@@ -139,7 +150,7 @@ def check(board):
     for lang in board["languages"]:
         for n, s in enumerate(board["scenes"], 1):
             where = f"{lang} scene {n}"
-            if not s["say"].get(lang, "").strip() or not s["title"].get(lang, "").strip():
+            if not visible(s["say"].get(lang, "")) or not visible(s["title"].get(lang, "")):
                 out.append(f"{where}: text is missing")
                 continue
             length = s.get("seconds") or duration(s["say"][lang], lang)
@@ -150,8 +161,8 @@ def check(board):
                     out.append(f"{where}: the title is too long for {fmt}")
                 if crowded(s["visual"], lang, fmt):
                     out.append(f"{where}: the labels in the picture do not fit in {fmt}. Use fewer or shorter ones")
-            numbers = {x for v in s["title"].values() for x in re.findall(r"\d+(?:\.\d+)?", v)}
-            if s["visual"]["type"] == "bars" and not numbers <= {f"{v:g}" for _, v in s["visual"]["data"]}:
+            numbers = {x for v in s["title"].values() for x in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", v))}
+            if s["visual"]["type"] == "bars" and not numbers <= {shown(v) for _, v in s["visual"]["data"]}:
                 out.append(f"{where}: the title uses a number that is not in the chart")
     return out
 
@@ -166,7 +177,7 @@ def visual(v, w, h, lang):
             bh, x = h * .34 * value / top, MARGIN + i * step + step * .2
             base = h * .72
             parts.append(f'<rect class="grow" style="animation-delay:{.25 * i:.2f}s;transform-origin:0 {base:.0f}px" x="{x:.0f}" y="{base - bh:.0f}" width="{step * .6:.0f}" height="{bh:.0f}" rx="6"/>'
-                         f'<text x="{x + step * .3:.0f}" y="{base - bh - 16:.0f}" font-size="34">{value:g}</text>'
+                         f'<text x="{x + step * .3:.0f}" y="{base - bh - 16:.0f}" font-size="34">{shown(value)}</text>'
                          f'<text x="{x + step * .3:.0f}" y="{base + 40:.0f}" font-size="28">{escape(name[lang])}</text>')
     elif v["type"] == "steps":
         n, tall = len(v["items"]), h > w
@@ -271,12 +282,14 @@ def main():
     try:
         board = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
         made = build(board, sys.argv[2])
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, ValueError, KeyError, RecursionError) as e:
         sys.exit(f"Could not build: {e}")
     for lang in board["languages"]:
         print(f"{lang}: {timeline(board, lang)[-1][1]:.1f} s, {len(board['scenes'])} scenes, no layout or timing problems")
     print("sources: {} of {} factual scenes".format(*sourced(board)))
     print("\n".join(made))
+    if old := [name for name in made if (Path(sys.argv[2]) / name).with_suffix(".mp4").exists()]:
+        print(f"{len(old)} MP4 video(s) in this folder were made earlier. If the storyboard changed, run render.py again")
 
 
 if __name__ == "__main__":

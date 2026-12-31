@@ -60,7 +60,7 @@ class Studio(unittest.TestCase):
             "orbit needs": [{"visual": {"type": "orbit", "count": x}} for x in (0, -1, 2.5, 500, None)],
             "bars, steps or orbit": [{"visual": {"type": "pie"}}],
             "must be text": [{"title": {"en": 5, "zh": "B"}}, {"say": {"en": "A", "zh": 5}}],
-            "text is missing": [{"say": {"en": "A plain heater.", "zh": "  "}}],
+            "text is missing": [{"title": {"en": "\u200b", "zh": "B"}}, {"say": {"en": "A plain heater.", "zh": "  "}}],
             "are needed": [{"title": "A"}, {"say": None}, {"visual": []}],
         }.items():
             for edit in edits:
@@ -76,6 +76,13 @@ class Studio(unittest.TestCase):
                 self.assertFalse((Path(d) / "out").exists())
         self.assertEqual(s.check([]), ["the storyboard must be an object"])
         self.assertEqual(self.changed(lambda x: x.update(seconds=None, title=name, visual=bars(0, 2.5))), [])
+
+    def test_chart_values_keep_every_digit(self):
+        for value, text in ((1234567, "1234567"), (10 ** 12, "1000000000000"), (.1 + .2, "0.3"), (.00001, "0.00001"), (3.0, "3")):
+            self.assertEqual(s.shown(value), text)
+        visual = {"type": "bars", "data": [[{"en": "A", "zh": "B"}, 1234567]]}
+        self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "1,234,567 sold", "zh": "1234567"})), [])
+        self.assertIn(">1234567<", s.visual(visual, 1280, 720, "en"))
 
     def test_labels_that_touch_or_are_too_small_are_refused(self):
         long = {"en": "Conventional electric resistance heater at home", "zh": "普通电阻式电暖器"}
@@ -211,6 +218,8 @@ class Render(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "--only en.16x9 --only en.9x16"):
                 r.check_subtitles(changed, {"en.16x9": 0}, versions, out)
             r.check_subtitles(changed, dict.fromkeys(versions, 0), versions, out)
+            with self.assertRaisesRegex(ValueError, "does not make that version"):  # a format that left the storyboard
+                r.check_subtitles(changed, {"en.16x9": 0}, {"en.16x9": ("en", "16:9")}, out)
 
     def test_two_renders_cannot_write_to_one_folder(self):
         with tempfile.TemporaryDirectory() as d:
@@ -230,6 +239,9 @@ class Render(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out, broken, temp = Path(d) / "out", Path(d) / "ffmpeg", Path(d) / "temp"
             out.mkdir(), temp.mkdir()
+            for name in ("mine", "left"):
+                (out / f".render-{name}").mkdir()
+            (out / ".render-left" / r.MARK).touch()  # what a killed render leaves; the other folder belongs to someone else
             broken.write_text("#!/bin/sh\necho broken on purpose >&2\nexit 1\n"), broken.chmod(0o755)
             for name in ("video.en.16x9.mp4", "video.en.16x9.html", "subtitles.en.srt"):
                 (out / name).write_text("old")
@@ -238,7 +250,8 @@ class Render(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("broken on purpose", result.stderr)
             self.assertIn("files that were in the output folder are unchanged", result.stderr)
-            self.assertEqual({p.name: p.read_text() for p in out.iterdir()}, dict.fromkeys(("video.en.16x9.mp4", "video.en.16x9.html", "subtitles.en.srt"), "old"))
+            self.assertEqual([p.name for p in out.iterdir() if p.is_dir()], [".render-mine"])
+            self.assertEqual({p.name: p.read_text() for p in out.iterdir() if p.is_file()}, dict.fromkeys(("video.en.16x9.mp4", "video.en.16x9.html", "subtitles.en.srt"), "old"))
             self.assertEqual(list(temp.iterdir()), [])  # Chrome left nothing behind
 
     @unittest.skipIf(os.name == "nt" or missing_program() and not os.environ.get("RENDER_TESTS"), missing_program() or "Windows has no SIGTERM")

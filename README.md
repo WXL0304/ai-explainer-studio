@@ -33,7 +33,7 @@ python render.py examples/storyboard.json out
 
 This writes four silent 1080p videos with burned-in subtitles. `--only en.16x9` makes one version. `--no-subtitles` leaves the narration out, so you can upload the `.srt` file separately; the sources stay in the picture. If a program is not found, set `CHROME` or `FFMPEG` to its path.
 
-The videos, pages and subtitles are made in a hidden folder and moved to the output folder together at the end. If a render fails or is stopped, the files that were there stay as they were. `--only` changes only the files of that version; if its subtitles changed, the other format must be rendered too, because both share them. A folder or link with the name of a video is never replaced. Two renders can run at once in different folders; a second one for the same folder is refused.
+The videos, pages and subtitles are made in a hidden folder and moved to the output folder together at the end. If a render fails or is stopped, the files that were there stay as they were. `--only` changes only the files of that version; if its subtitles changed, the other format must be rendered too, because both share them. A folder or link with the name of a video is never replaced. If the program is killed outright (`kill -9`), a hidden `.render-` folder stays until the next render, and the hidden browser may have to be closed by hand. Two renders can run at once in different folders; a second one for the same folder is refused.
 
 ## How it works
 

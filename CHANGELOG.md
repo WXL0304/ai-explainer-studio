@@ -5,6 +5,7 @@
 - `render.py` makes 1080p MP4 videos with burned-in subtitles from the same storyboard. It needs Chrome, Chromium or Edge, and FFmpeg
 - The files in the output folder change together, only after every video is finished; a second render for the same folder is refused
 - The check now refuses scene lengths and chart values that cannot be right, empty lists, unknown visuals, and labels that touch or are too small
+- Chart values show every digit: 1234567, not 1.23457e+06
 - The web pages and subtitles of the sample are unchanged
 
 ## 1.1.0 (2026-12-22)

@@ -30,6 +30,7 @@ from pathlib import Path
 
 import studio
 
+MARK = "made-by-render-py"  # in every working folder, so that a cleanup never takes a folder of yours
 BROWSERS = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "msedge", "microsoft-edge",
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium",
             "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -334,8 +335,11 @@ def check_subtitles(board, jobs, versions, out):
     """Both formats of a language share one subtitle file. It may not change while a video beside it stays as it was."""
     for lang in dict.fromkeys(versions[name][0] for name in jobs):
         file = out / f"subtitles.{lang}.srt"
-        others = [n for n, (other, _) in versions.items() if other == lang and n not in jobs and any((out / f"video.{n}.{kind}").exists() for kind in ("mp4", "html"))]
+        others = [n for n in (f"{lang}.{fmt.replace(':', 'x')}" for fmt in studio.SIZES) if n not in jobs and any((out / f"video.{n}.{kind}").exists() for kind in ("mp4", "html"))]
         if others and not (file.is_file() and file.read_bytes() == studio.srt(board, lang).encode()):
+            if gone := [n for n in others if n not in versions]:
+                raise ValueError(f"the subtitles in {lang} changed, so {', '.join(gone)} in {out} would no longer match them, and this storyboard "
+                                 "does not make that version. Move its files away, or use another folder")
             raise ValueError(f"the subtitles in {lang} changed, so {', '.join(others)} in {out} would no longer match them. "
                              f"Render these too: {' '.join('--only ' + n for n in (*jobs, *others))}")
 
@@ -360,6 +364,7 @@ def main(argv=None):
     ap.add_argument("--no-subtitles", action="store_true")
     a = ap.parse_args(argv)
     stops = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    stops = [s for s in stops if signal.getsignal(s) != signal.SIG_IGN]  # nohup asks to go on after SIGHUP
 
     def stop(*_):
         for s in stops:
@@ -388,10 +393,11 @@ def main(argv=None):
             replaceable(made, out)
             check_subtitles(board, jobs, versions, out)
             for left in out.glob(".render-*"):  # from a render that was killed; no other one is running now
-                if not (left / "old").exists():
+                if (left / MARK).is_file() and not left.is_symlink() and not (left / "old").exists():
                     shutil.rmtree(left, ignore_errors=True)
             work = Path(tempfile.mkdtemp(prefix=".render-", dir=out))  # on the same disk, so that finished files are moved and not copied
             keep = False
+            (work / MARK).touch()
             try:
                 with chrome() as page:
                     make(page, board, jobs, work / "new", not a.no_subtitles)
