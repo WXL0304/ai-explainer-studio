@@ -28,9 +28,9 @@ import time
 import urllib.request
 from pathlib import Path
 
+import folder
 import studio
 
-MARK = "made-by-render-py"  # in every working folder, so that a cleanup never takes a folder of yours
 BROWSERS = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "msedge", "microsoft-edge",
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium",
             "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -268,38 +268,6 @@ def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True, m
     return total, taken
 
 
-class Unfinished(OSError):
-    """Files could not be put back. The message says where they are."""
-
-
-def publish(made, out, work):
-    """Move finished files to the output folder. If one cannot be moved, the files that were there come back."""
-    studio.replaceable([file.name for file in made], out)
-    old = work / "old"
-    old.mkdir()
-    done = []
-    try:
-        for file in made:
-            target = out / file.name
-            if target.exists():
-                os.replace(target, old / file.name)
-            done.append(file.name)
-            os.replace(file, target)
-    except BaseException as first:
-        lost = []
-        for name in done:
-            try:
-                if (old / name).exists():
-                    os.replace(old / name, out / name)
-                else:
-                    (out / name).unlink(missing_ok=True)
-            except OSError:
-                lost.append(name)
-        if lost:
-            raise Unfinished(f"{first}. {', '.join(lost)} could not be put back; the earlier files are in {old}") from first
-        raise
-
-
 def check_subtitles(board, jobs, versions, out):
     """Both formats of a language share one subtitle file. It may not change while a video beside it stays as it was."""
     for lang in dict.fromkeys(versions[name][0] for name in jobs):
@@ -360,33 +328,19 @@ def main(argv=None):
             raise ValueError(f"{out} is not a folder")
         made = [f"subtitles.{lang}.srt" for lang in dict.fromkeys(versions[name][0] for name in jobs)]
         made += [f"video.{name}.{kind}" for name in jobs for kind in ("html", "mp4")]
-        with studio.alone(out):
-            for left in out.glob(".render-*"):  # from a render that was killed; no other one is running now
-                if (left / MARK).is_file() and not left.is_symlink():
-                    if (left / "old").exists():
-                        print(f"An earlier render was cut off while it replaced files. The files from before it are in {left / 'old'}", file=sys.stderr)
-                    else:
-                        shutil.rmtree(left, ignore_errors=True)
-            studio.replaceable(made, out)
+        with folder.alone(out):
+            folder.tidy(out)
+            folder.replaceable(made, out)
             check_subtitles(board, jobs, versions, out)
-            work = Path(tempfile.mkdtemp(prefix=".render-", dir=out))  # on the same disk, so that finished files are moved and not copied
-            keep = False
-            (work / MARK).touch()
-            try:
+            with folder.workplace(out) as work:
                 with chrome() as page:
                     make(page, board, jobs, versions, work / "new", not a.no_subtitles)
                 for s in (*stops, signal.SIGINT):
                     signal.signal(s, signal.SIG_IGN)  # from here it takes a moment, and stopping halfway would mix old and new files
-                publish([work / "new" / name for name in made], out, work)
-            except Unfinished:
-                keep = True
-                raise
-            finally:
-                if not keep:
-                    shutil.rmtree(work, ignore_errors=True)
+                folder.publish([work / "new" / name for name in made], out, work)
     except KeyboardInterrupt:
         sys.exit("Stopped")
-    except Unfinished as e:
+    except folder.Unfinished as e:
         sys.exit(f"The output folder is incomplete: {e}")
     except (OSError, ValueError) as e:
         sys.exit(f"Could not render: {e}\nThe files that were in the output folder are unchanged.")

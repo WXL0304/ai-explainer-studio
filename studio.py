@@ -4,22 +4,23 @@
 
 One storyboard holds every language. Subtitles, animation timing and the checks all read the same file.
 """
-import contextlib
 import hashlib
 import json
 import math
-import os
 import re
 import sys
 from decimal import Decimal
 from html import escape
 from pathlib import Path
 
+import folder
+
 SIZES = {"16:9": (1280, 720), "9:16": (720, 1280)}
 SPEED = {"en": 15, "zh": 5}        # comfortable narration, characters per second
 READ_LIMIT = {"en": 20, "zh": 9}   # fastest subtitle speed allowed
 MARGIN = 60
 SMALLEST = 16                      # smallest label in a picture, in the units of SIZES
+NUMBERED = "方案|计划|版本|型号|编号|步骤|阶段|场景|产品|项目|机型|附件|附录|图|表|第"  # words that take a number after a dash
 HOLD = .5                          # seconds a finished picture stays, at least
 LONGEST = 600                      # seconds for one scene
 
@@ -90,10 +91,14 @@ def shown(value):
 
 
 def numbers(title):
-    """The numbers in a title. A minus sign counts after a space or an opening mark, and after words such as 到.
-    A dash in 2020-2025, 5年-10年 or Plan-3 is not one. 1,234 is 1234."""
+    """The numbers in a title; 1,234 is 1234. A dash before a number is a minus sign, unless it follows a word in Latin letters,
+    a number with or without a short unit (2020-2025, 5年-10年), or a word such as 方案 that takes a number."""
     title = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", title).replace("\N{MINUS SIGN}", "-")
-    return [re.sub(r"[^-\d.]", "", x) for x in re.findall(r"(?:(?:^|(?<=[\s(（\[:：,，、=$€£¥到至为是达]))-[$€£¥]?)?\d+(?:\.\d+)?", title)]
+    out = []
+    for m in re.finditer(r"(-[$€£¥]?)?(\d+(?:\.\d+)?)", title):
+        minus = m[1] and not re.search(rf"[A-Za-z\u00c0-\u024f%.)）]$|\d\s?[^\s\d()（）\[\]\x22“”~,，;；:：、到至约和与是为降升减增跌]{{0,2}}$|({NUMBERED})$", title[:m.start()])
+        out.append("-" * bool(minus) + m[2])
+    return out
 
 
 def motion(v):
@@ -136,8 +141,8 @@ def form(board):
         v = s["visual"]
         kind, data, items = v.get("type"), v.get("data"), v.get("items")
         if kind == "bars":
-            if not isinstance(data, list) or not data or not all(isinstance(x, list) and len(x) == 2 and text(x[0]) and number(x[1], 0, 1e12) for x in data):
-                out.append(f"scene {n}: bars need data, a list of [name in every language, number that is not negative]")
+            if not isinstance(data, list) or not data or not all(isinstance(x, list) and len(x) == 2 and text(x[0]) and number(x[1], 0, 1e15) for x in data):
+                out.append(f"scene {n}: bars need data, a list of [name in every language, number from 0 to 1e15]")
             elif not any(x for _, x in data):
                 out.append(f"scene {n}: at least one bar must be larger than 0")
         elif kind == "steps":
@@ -293,29 +298,6 @@ def mark(board, lang, fmt):
     return " ".join(f"{name} {hashlib.sha256(text.encode()).hexdigest()}" for name, text in (("subtitles", srt(board, lang)), ("page", page(board, lang, fmt))))
 
 
-def comment(video):
-    """The comment field of an MP4 file, or None. An MP4 is a tree of boxes, each with its length and a name of four letters.
-    Only the way to the comment is read, not the video itself."""
-    with open(video, "rb") as f:
-        at, end = 0, os.fstat(f.fileno()).st_size
-        for wanted, skip in ((b"moov", 0), (b"udta", 0), (b"meta", 4), (b"ilst", 0), (b"\xa9cmt", 0), (b"data", 8)):  # skip: a version and flags
-            while True:
-                f.seek(at)
-                head = f.read(16)
-                size, start = int.from_bytes(head[:4], "big"), at + 8
-                if size == 1:  # a long box has its length after its name
-                    size, start = int.from_bytes(head[8:], "big"), at + 16
-                after = at + size if size else end  # 0: until the end
-                if not start <= after <= end:
-                    return None
-                if head[4:8] == wanted:
-                    break
-                at = after
-            at, end = start + skip, after
-        f.seek(at)
-        return f.read(min(max(end - at, 0), 1000)).decode("utf-8", "replace")
-
-
 def outdated(board, lang, out):
     """The versions in a folder that were made from another storyboard: {name: "subtitles" or "picture"}, whichever differs."""
     told = lambda html: re.findall(r'data-end="(.*?)"|<p hidden>(.*?)(?:<small>|</p>)', html, re.S)  # noqa: E731
@@ -323,60 +305,13 @@ def outdated(board, lang, out):
     for fmt in SIZES:
         name, now = f"{lang}.{fmt.replace(':', 'x')}", page(board, lang, fmt)
         video, html = out / f"video.{name}.mp4", out / f"video.{name}.html"
-        made, wanted = comment(video) if video.is_file() else None, mark(board, lang, fmt)
+        made, wanted = folder.comment(video) if video.is_file() else None, mark(board, lang, fmt)
         there = html.read_bytes().decode("utf-8", "replace") if html.is_file() else now
         if video.is_file() and (made or "").split()[:2] != wanted.split()[:2] or told(there) != told(now):
             found[name] = "subtitles"
         elif video.is_file() and made != wanted or there != now:
             found[name] = "picture"
     return found
-
-
-@contextlib.contextmanager
-def alone(out):
-    """Only one program at a time may write to a folder. The system ends the lock with the program, however that ends."""
-    busy = f"another render is writing to {out}. Wait for it, or choose another folder"
-    made, mine = not out.exists(), False
-    if not made and not out.is_dir():
-        raise OSError(f"{out} is not a folder")
-    try:
-        out.mkdir(parents=True, exist_ok=True)
-    except FileExistsError as e:
-        raise OSError(busy) from e  # it came and went again just now
-    windows = os.name == "nt"  # it cannot lock a folder, so there a small file in it is locked
-    path = out / ".render.lock" if windows else out
-    try:
-        handle = os.open(path, os.O_CREAT | os.O_RDWR if windows else os.O_RDONLY)
-    except FileNotFoundError as e:
-        raise OSError(busy) from e  # the other one just removed the folder it had made
-    try:
-        try:
-            if windows:
-                import msvcrt
-                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if not os.path.samestat(os.fstat(handle), os.stat(path)):  # locked, but no longer the folder with this name
-                raise OSError("replaced")
-        except OSError as e:
-            raise OSError(busy) from e
-        mine = True
-        yield
-        made = False
-    finally:
-        if made and mine:  # only the one that holds the lock may remove the folder, and only before it lets go
-            with contextlib.suppress(OSError):
-                out.rmdir()  # only if it is still empty
-        os.close(handle)
-
-
-def replaceable(names, out):
-    """A finished file may take the place of a file, never of a folder or a link."""
-    for name in names:
-        path = out / name
-        if path.is_symlink() or path.exists() and not path.is_file():
-            raise ValueError(f"{path} is not a file. Move it away first")
 
 
 def build(board, out):
@@ -389,9 +324,11 @@ def build(board, out):
         files.update({f"video.{lang}.{fmt.replace(':', 'x')}.html": page(board, lang, fmt).encode() for fmt in board["formats"]})
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    replaceable(files, out)
-    for name, data in files.items():  # only now, when every text is complete
-        (out / name).write_bytes(data)
+    folder.replaceable(files, out)
+    with folder.workplace(out) as work:
+        for name, data in files.items():
+            (work / name).write_bytes(data)
+        folder.publish([work / name for name in files], out, work)
     return list(files)
 
 
@@ -404,17 +341,23 @@ def main():
         if problems := check(board):
             raise ValueError("fix the storyboard first:\n  " + "\n  ".join(problems))
         out = Path(sys.argv[2]).resolve()
-        with alone(out):
+        with folder.alone(out):
+            folder.tidy(out)
             made = build(board, out)
             old = {name: why for lang in board["languages"] for name, why in outdated(board, lang, out).items()}
+    except folder.Unfinished as e:
+        sys.exit(f"The output folder is incomplete: {e}")
     except (OSError, ValueError, KeyError, RecursionError) as e:
         sys.exit(f"Could not build: {e}")
     for lang in board["languages"]:
         print(f"{lang}: {timeline(board, lang)[-1][1]:.1f} s, {len(board['scenes'])} scenes, no layout or timing problems")
     print("sources: {} of {} factual scenes".format(*sourced(board)))
     print("\n".join(made))
-    if old:
-        print(f"Made from an earlier storyboard: {', '.join(f'{name} (other {why})' for name, why in old.items())}. Run render.py again")
+    gone = [name for name in old if f"video.{name}.html" not in made]
+    if behind := [f"{name} (other {why})" for name, why in old.items() if name not in gone]:
+        print(f"Made from an earlier storyboard: {', '.join(behind)}. Run render.py again")
+    if gone:
+        print(f"Made from an earlier storyboard: {', '.join(gone)}. This storyboard does not make that version, so move its files away")
 
 
 if __name__ == "__main__":

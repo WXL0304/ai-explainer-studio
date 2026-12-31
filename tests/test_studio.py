@@ -17,6 +17,7 @@ import tempfile  # noqa: E402
 import time  # noqa: E402
 import tracemalloc  # noqa: E402
 
+import folder as f  # noqa: E402
 import render as r  # noqa: E402
 import studio as s  # noqa: E402
 
@@ -84,7 +85,7 @@ class Studio(unittest.TestCase):
             self.assertEqual(s.shown(value), text)
         visual = {"type": "bars", "data": [[{"en": "A", "zh": "B"}, 1234567]]}
         self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "1,234,567 sold", "zh": "1234567"})), [])
-        for title, found in (("-1 today", ["-1"]), ("\N{MINUS SIGN}1", ["-1"]), ("2020-2025", ["2020", "2025"]), ("A4", ["4"]), ("5年-10年", ["5", "10"]), ("5°-10°", ["5", "10"]), ("方案-3", ["3"]), ("Café-3", ["3"]), ("Loss: -3 (-4)", ["-3", "-4"]), ("降到-5", ["-5"]), ("Profit -$5", ["-5"]), ("$5", ["5"]), ("1,234.5", ["1234.5"])):
+        for title, found in (("-1 today", ["-1"]), ("\N{MINUS SIGN}1", ["-1"]), ("2020-2025", ["2020", "2025"]), ("A4", ["4"]), ("5年-10年", ["5", "10"]), ("5°-10°", ["5", "10"]), ("方案-3", ["3"]), ("Café-3", ["3"]), ("Loss: -3 (-4)", ["-3", "-4"]), ("约-5", ["-5"]), ("从-5到3", ["-5", "3"]), ("-5到-3", ["-5", "-3"]), ("5到-3", ["5", "-3"]), ("气温-5度", ["-5"]), ('"-5"', ["-5"]), ("~-5", ["-5"]), ("约\N{MINUS SIGN}5", ["-5"]), ("3个月-6个月", ["3", "6"]), ("5€-10€", ["5", "10"]), ("第3-5步", ["3", "5"]), ("5, -3", ["5", "-3"]), ("共5，-3", ["5", "-3"]), ("降到-5", ["-5"]), ("Profit -$5", ["-5"]), ("$5", ["5"]), ("1,234.5", ["1234.5"])):
             self.assertEqual(s.numbers(title), found)
         self.assertIn("not in the chart", self.changed(lambda x: x.update(visual=visual, title={"en": "-1234567", "zh": "B"}))[0])
         self.assertIn(">1234567<", s.visual(visual, 1280, 720, "en"))
@@ -130,6 +131,20 @@ class Studio(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["kept", "video.en.16x9.html"])
                 self.assertEqual(page.read_text() if edit else "old", "old")
 
+    @unittest.skipIf(os.name == "nt", "sets a limit that Windows does not have")
+    def test_a_full_disk_leaves_the_old_pages_whole(self):
+        board = copy.deepcopy(BOARD)
+        board["scenes"][0]["say"]["en"] = "Something else is said here."
+        script = "import json, resource, signal, studio, sys\nsignal.signal(signal.SIGXFSZ, signal.SIG_IGN)\nresource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))\nsys.argv[0] = 'studio.py'\nstudio.main()"
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out"
+            s.build(BOARD, out)
+            before = {p.name: p.read_bytes() for p in out.iterdir()}
+            (Path(d) / "new.json").write_text(json.dumps(board), encoding="utf-8")
+            result = subprocess.run([sys.executable, "-B", "-c", script, d + "/new.json", str(out)], capture_output=True, text=True, cwd=ROOT)
+            self.assertIn("Could not build", result.stderr)
+            self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, before)
+
     def test_line_breaks_in_a_text_do_not_look_like_a_change(self):
         board = copy.deepcopy(BOARD)
         board["scenes"][2]["say"]["en"] = "First line.\r\nSecond line."
@@ -167,6 +182,12 @@ class Studio(unittest.TestCase):
         b = copy.deepcopy(BOARD)
         b["scenes"][0]["say"]["en"] = "<script>alert(1)</script> is shown as text"
         self.assertNotIn("<script>alert", s.page(b, "en", "16:9"))
+
+
+def json_file(folder, board):
+    path = Path(folder) / "board.json"
+    path.write_text(json.dumps(board), encoding="utf-8")
+    return str(path)
 
 
 def mp4(comment):
@@ -229,19 +250,19 @@ class Render(unittest.TestCase):
                 return folder
             w = work(1, "a", "b")
             with self.assertRaises(OSError):
-                r.publish([w / "new" / n for n in ("a", "b", "missing")], out, w)
+                f.publish([w / "new" / n for n in ("a", "b", "missing")], out, w)
             self.assertEqual(seen(), {"a": "old", "other": "kept"})
 
             # If even the way back fails, the earlier file is kept and the message says where.
             w, real = work(2, "a"), os.replace
-            with mock.patch.object(r.os, "replace", lambda a, b: real(a, b) if Path(b).parent.name == "old" else (_ for _ in ()).throw(OSError("disk"))):
-                with self.assertRaisesRegex(r.Unfinished, "a could not be put back; the earlier files are in .*old"):
-                    r.publish([w / "new" / "a"], out, w)
+            with mock.patch.object(f.os, "replace", lambda a, b: real(a, b) if Path(b).parent.name == "old" else (_ for _ in ()).throw(OSError("disk"))):
+                with self.assertRaisesRegex(f.Unfinished, "a could not be put back; the earlier files are in .*old"):
+                    f.publish([w / "new" / "a"], out, w)
             self.assertEqual((w / "old" / "a").read_text(), "old")
             os.replace(w / "old" / "a", out / "a")
 
             w = work(3, "a", "b")
-            r.publish([w / "new" / n for n in "ab"], out, w)
+            f.publish([w / "new" / n for n in "ab"], out, w)
             self.assertEqual(seen(), {"a": "new", "b": "new", "other": "kept"})
 
     def test_a_folder_or_link_is_never_replaced(self):
@@ -282,27 +303,29 @@ class Render(unittest.TestCase):
                 r.check_subtitles(other, {"en.16x9": 0}, versions, out)
             self.assertIn("en.9x16 in", said.getvalue())
             s.build(changed, out)
-            with open(out / "long.mp4", "wb") as f:  # a long video is not read into memory
-                f.write(b"\0\0\0\1mdat" + (50_000_000).to_bytes(8, "big"))
-                f.seek(50_000_000)
-                f.write(mp4("far away"))
+            with open(out / "long.mp4", "wb") as long:  # a long video is not read into memory
+                long.write(b"\0\0\0\1mdat" + (50_000_000).to_bytes(8, "big"))
+                long.seek(50_000_000)
+                long.write(mp4("far away"))
             tracemalloc.start()
-            self.assertEqual(s.comment(out / "long.mp4"), "far away")
+            self.assertEqual(f.comment(out / "long.mp4"), "far away")
             self.assertLess(tracemalloc.get_traced_memory()[1], 1e6)
             tracemalloc.stop()
             for broken in (b"", b"old", mp4("x")[:40], b"\0\0\0\3moov", b"\0" * 4 + b"moov"):
                 (out / "video.en.9x16.mp4").write_bytes(broken)
-                self.assertIsNone(s.comment(out / "video.en.9x16.mp4"))
+                self.assertIsNone(f.comment(out / "video.en.9x16.mp4"))
             (out / "video.en.9x16.mp4").unlink()
             r.check_subtitles(changed, {"en.16x9": 0}, versions, out)
             (out / "video.en.9x16.html").write_text(s.page(BOARD, "en", "9:16"), encoding="utf-8")
+            one = subprocess.run([sys.executable, str(ROOT / "studio.py"), json_file(d, {**changed, "formats": ["16:9"]}), d], capture_output=True, text=True, encoding="utf-8")
+            self.assertIn("does not make that version, so move its files away", one.stdout)
             with self.assertRaisesRegex(ValueError, "does not make that version"):  # a format that left the storyboard
                 r.check_subtitles(changed, {"en.16x9": 0}, {"en.16x9": ("en", "16:9")}, out)
 
     def test_files_left_by_a_cut_off_render_are_mentioned_first(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / ".render-x" / "old").mkdir(parents=True)
-            (Path(d) / ".render-x" / r.MARK).touch()
+            (Path(d) / ".render-x" / f.MARK).touch()
             (Path(d) / "video.en.9x16.mp4").write_bytes(mp4("other subtitles"))
             result = subprocess.run([sys.executable, str(ROOT / "render.py"), str(ROOT / "examples" / "storyboard.json"), d, "--only", "en.16x9"],
                                     capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CHROME": sys.executable, "FFMPEG": sys.executable})
@@ -312,16 +335,16 @@ class Render(unittest.TestCase):
 
     def test_two_renders_cannot_write_to_one_folder(self):
         with tempfile.TemporaryDirectory() as d:
-            script = "import render, sys, pathlib\nwith render.studio.alone(pathlib.Path(sys.argv[1])): print('in')"
+            script = "import render, sys, pathlib\nwith render.folder.alone(pathlib.Path(sys.argv[1])): print('in')"
             second = lambda folder, **env: subprocess.run([sys.executable, "-c", script, folder], capture_output=True, text=True, cwd=ROOT, env={**os.environ, **env})  # noqa: E731
-            with s.alone(Path(d)):
+            with f.alone(Path(d)):
                 build = subprocess.run([sys.executable, str(ROOT / "studio.py"), str(ROOT / "examples" / "storyboard.json"), d], capture_output=True, text=True)
                 self.assertIn("another render is writing", build.stderr)
                 self.assertIn("another render is writing", second(d).stderr)
                 self.assertIn("another render is writing", second(d, TMPDIR=str(ROOT)).stderr)  # the lock does not depend on the settings
                 self.assertEqual(second(d + "/other").stdout.strip(), "in")
             self.assertEqual(second(d).stdout.strip(), "in")
-            with self.assertRaises(ValueError), s.alone(Path(d) / "new"):
+            with self.assertRaises(ValueError), f.alone(Path(d) / "new"):
                 raise ValueError
             self.assertFalse((Path(d) / "new").exists())
 
@@ -339,7 +362,7 @@ class Render(unittest.TestCase):
                     other.append(os.open(out, os.O_RDONLY))
                     real(other[0], how)
                 real(handle, how)
-            with mock.patch.object(fcntl, "flock", late), self.assertRaisesRegex(OSError, "another render"), s.alone(out):
+            with mock.patch.object(fcntl, "flock", late), self.assertRaisesRegex(OSError, "another render"), f.alone(out):
                 pass
             self.assertTrue(out.exists())
             os.close(other[0])
@@ -348,7 +371,7 @@ class Render(unittest.TestCase):
             def swapped(handle, how):
                 out.rename(Path(d) / "gone"), out.mkdir()
                 real(handle, how)
-            with mock.patch.object(fcntl, "flock", swapped), self.assertRaisesRegex(OSError, "another render"), s.alone(out):
+            with mock.patch.object(fcntl, "flock", swapped), self.assertRaisesRegex(OSError, "another render"), f.alone(out):
                 pass
             self.assertTrue(out.exists())
 
@@ -359,7 +382,7 @@ class Render(unittest.TestCase):
             out.mkdir(), temp.mkdir()
             for name in ("mine", "left"):
                 (out / f".render-{name}").mkdir()
-            (out / ".render-left" / r.MARK).touch()  # what a killed render leaves; the other folder belongs to someone else
+            (out / ".render-left" / f.MARK).touch()  # what a killed render leaves; the other folder belongs to someone else
             broken.write_text("#!/bin/sh\necho broken on purpose >&2\nexit 1\n"), broken.chmod(0o755)
             for name in ("video.en.16x9.mp4", "video.en.16x9.html", "subtitles.en.srt"):
                 (out / name).write_text("old")
@@ -401,10 +424,10 @@ class Render(unittest.TestCase):
             total, taken = again(video)
             self.assertEqual(total, 180)
             self.assertLess(taken, 160)
-            self.assertIsNone(s.comment(video) or None)
+            self.assertIsNone(f.comment(video) or None)
             again(Path(d) / "b.mp4")
             r.render(page, html, lines, (1280, 720), Path(d) / "e.mp4", scale=.25, mark=s.mark(board, "en", "16:9"))
-            self.assertEqual(s.comment(Path(d) / "e.mp4"), s.mark(board, "en", "16:9"))
+            self.assertEqual(f.comment(Path(d) / "e.mp4"), s.mark(board, "en", "16:9"))
             self.assertEqual(video.read_bytes(), (Path(d) / "b.mp4").read_bytes())
 
             # A frame depends on its time only, not on what was shown before; and no two moments of a movement are the same.
