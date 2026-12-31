@@ -49,6 +49,39 @@ class Studio(unittest.TestCase):
         self.assertIn("too long", self.changed(lambda x: x["title"].update(en="A very long title " * 5))[0])
         self.assertIn("not in the chart", self.changed(lambda x: x["title"].update(en="1 in, 4 out"))[0])
 
+    def test_a_storyboard_that_cannot_be_drawn_is_refused(self):
+        name, bars = {"en": "A", "zh": "B"}, lambda *values: {"type": "bars", "data": [[{"en": "A", "zh": "B"}, v] for v in values]}  # noqa: E731
+        for message, edits in {
+            "seconds must be": [{"seconds": x} for x in (-1, 0, float("inf"), float("nan"), 1e9, "3", True)],
+            "bars need data": [{"visual": bars(1, x)} for x in (-3, float("nan"), "3", True)] + [{"visual": {"type": "bars", "data": x}} for x in ([], None, [["A", 1]])],
+            "larger than 0": [{"visual": bars(0, 0)}],
+            "steps need items": [{"visual": {"type": "steps", "items": x}} for x in ([], None, ["A"], [{"en": "A"}])],
+            "orbit needs": [{"visual": {"type": "orbit", "count": x}} for x in (0, -1, 2.5, 500, None)],
+            "bars, steps or orbit": [{"visual": {"type": "pie"}}],
+            "are needed": [{"title": "A"}, {"say": None}, {"visual": []}],
+        }.items():
+            for edit in edits:
+                with self.subTest(edit):
+                    found = self.changed(lambda x: x.update(edit))
+                    self.assertEqual(len(found), 1)
+                    self.assertIn(message, found[0])
+        for key, bad in (("languages", []), ("languages", ["fr"]), ("languages", ["en", "en"]), ("languages", "en"), ("formats", []), ("formats", ["1:1"]), ("scenes", []), ("name", "A")):
+            with self.subTest(key), tempfile.TemporaryDirectory() as d:
+                self.assertEqual(len(s.check({**BOARD, key: bad})), 1)
+                with self.assertRaises(ValueError):
+                    s.build({**BOARD, key: bad}, d + "/out")
+                self.assertFalse((Path(d) / "out").exists())
+        self.assertEqual(s.check([]), ["the storyboard must be an object"])
+        self.assertEqual(self.changed(lambda x: x.update(seconds=None, title=name, visual=bars(0, 2.5))), [])
+
+    def test_labels_that_touch_or_are_too_small_are_refused(self):
+        long = {"en": "Conventional electric resistance heater", "zh": "普通电阻式电暖器"}
+        for visual in ({"type": "bars", "data": [[long, 1], [long, 3]]}, {"type": "steps", "items": [{"en": "Absorb " * 40, "zh": "吸热"}] * 3},
+                       {"type": "steps", "items": [{"en": "A", "zh": "B"}] * 40}):
+            found = self.changed(lambda x: x.update(visual=visual, title={"en": "Title", "zh": "标题"}))
+            self.assertTrue(found)
+            self.assertTrue(all("labels in the picture do not fit" in f for f in found), found)
+
     def test_every_fact_needs_a_source(self):
         self.assertEqual(s.sourced(BOARD), (3, 3))
         for bad in (None, {}, "ENERGY STAR", {"name": " ", "url": "https://example.com/a"}, {"name": "A report"}, {"name": "A report", "url": "javascript:alert(1)"}):
@@ -119,6 +152,47 @@ class Render(unittest.TestCase):
                 self.assertRegex(result.stderr, "^Could not render: ")
             self.assertFalse((Path(d) / "out").exists())
 
+    def test_files_are_changed_together_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as d:
+            new, out, spare = (Path(d) / n for n in ("new", "out", "old"))
+            for folder in (new, out, spare):
+                folder.mkdir()
+            for name in "ab":
+                (new / name).write_text("new")
+            (out / "a").write_text("old"), (out / "other").write_text("kept")
+            with self.assertRaises(OSError):
+                r.publish([new / "a", new / "b", new / "missing"], out, spare)
+            self.assertEqual({p.name: p.read_text() for p in out.iterdir()}, {"a": "old", "other": "kept"})
+            for name in "ab":
+                (new / name).write_text("new")
+            r.publish([new / "a", new / "b"], out, spare)
+            self.assertEqual({p.name: p.read_text() for p in out.iterdir()}, {"a": "new", "b": "new", "other": "kept"})
+
+    def test_two_renders_cannot_write_to_one_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = "import render, sys, pathlib\nwith render.alone(pathlib.Path(sys.argv[1])): print('in')"
+            second = lambda folder: subprocess.run([sys.executable, "-c", script, folder], capture_output=True, text=True, cwd=ROOT)  # noqa: E731
+            with r.alone(Path(d)):
+                self.assertIn("another render is writing", second(d).stderr)
+                self.assertEqual(second(d + "/other").stdout.strip(), "in")
+            self.assertEqual(second(d).stdout.strip(), "in")
+
+    @unittest.skipIf(os.name == "nt" or missing_program() and not os.environ.get("RENDER_TESTS"), missing_program() or "uses a shell script")
+    def test_a_failed_render_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, broken, temp = Path(d) / "out", Path(d) / "ffmpeg", Path(d) / "temp"
+            out.mkdir(), temp.mkdir()
+            broken.write_text("#!/bin/sh\necho broken on purpose >&2\nexit 1\n"), broken.chmod(0o755)
+            for name in ("video.en.16x9.mp4", "video.en.16x9.html", "subtitles.en.srt"):
+                (out / name).write_text("old")
+            result = subprocess.run([sys.executable, str(ROOT / "render.py"), str(ROOT / "examples" / "storyboard.json"), str(out), "--only", "en.16x9"],
+                                    capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FFMPEG": str(broken), "TMPDIR": str(temp)})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("broken on purpose", result.stderr)
+            self.assertIn("Nothing in the output folder was changed", result.stderr)
+            self.assertEqual({p.name: p.read_text() for p in out.iterdir()}, dict.fromkeys(("video.en.16x9.mp4", "video.en.16x9.html", "subtitles.en.srt"), "old"))
+            self.assertEqual([p.suffix for p in temp.iterdir()], [".lock"])  # Chrome left nothing behind
+
     @unittest.skipIf(os.name == "nt" or missing_program() and not os.environ.get("RENDER_TESTS"), missing_program() or "Windows has no SIGTERM")
     def test_stopping_twice_in_a_row_cleans_up(self):
         with tempfile.TemporaryDirectory() as d:
@@ -126,14 +200,14 @@ class Render(unittest.TestCase):
                 p = subprocess.Popen([sys.executable, str(ROOT / "render.py"), str(ROOT / "examples" / "storyboard.json"), d, "--only", "en.16x9"],
                                      stderr=subprocess.PIPE, text=True)
                 limit = time.monotonic() + 60
-                while not list(Path(d).glob("*.part.mp4")) and time.monotonic() < limit:
+                while not list(Path(d).rglob("*.part.mp4")) and time.monotonic() < limit:
                     time.sleep(.05)
                 p.terminate(), p.terminate()  # `timeout` sends the signal twice too
                 try:
                     self.assertEqual(p.communicate(timeout=30)[1].strip(), "Stopped")
                 finally:
                     p.kill()
-                self.assertEqual(list(Path(d).glob("*.mp4")), [])
+                self.assertEqual(list(Path(d).iterdir()), [])
 
     @unittest.skipIf(missing_program() and not os.environ.get("RENDER_TESTS"), missing_program())
     def test_video(self):
@@ -181,6 +255,13 @@ class Render(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "scene 2: the picture is larger"):
                 r.load(page, html, lines, (720, 1280), subtitles=False)
             self.assertEqual(sorted(p.name for p in Path(d).glob("*.mp4")), ["a.mp4", "b.mp4", "d.mp4"])
+
+            # Labels that cover each other are found in the drawn page too, whatever the estimate in studio.py says.
+            board["scenes"][2]["visual"]["data"][0][0]["en"] = board["scenes"][2]["visual"]["data"][1][0]["en"] = "Conventional electric resistance heater at home"
+            board["scenes"][1]["visual"]["items"] = board["scenes"][1]["visual"]["items"][:3]
+            html.write_text(s.page(board, "en", "16:9"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "scene 3: labels in the picture cover each other"):
+                r.load(page, html, lines, (1280, 720), subtitles=False)
 
 
 if __name__ == "__main__":

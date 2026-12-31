@@ -15,6 +15,8 @@ SIZES = {"16:9": (1280, 720), "9:16": (720, 1280)}
 SPEED = {"en": 15, "zh": 5}        # comfortable narration, characters per second
 READ_LIMIT = {"en": 20, "zh": 9}   # fastest subtitle speed allowed
 MARGIN = 60
+SMALLEST = 16                      # smallest label in a picture, in the units of SIZES
+LONGEST = 600                      # seconds for one scene
 
 
 def duration(text, lang):
@@ -60,14 +62,77 @@ def has_source(scene):
     return isinstance(src, dict) and bool(str(src.get("name") or "").strip()) and bool(re.match(r"https?://[^\s/]+\.", str(src.get("url") or "")))
 
 
+def number(x, low, high):
+    return type(x) in (int, float) and math.isfinite(x) and low <= x <= high
+
+
+def step_size(text, box):
+    return min(30, title_size(text, box + 2 * MARGIN - 24))
+
+
+def step_box(n, w, h):
+    """Width of one box in a row of steps, or in a column when the picture is tall."""
+    return w - 2 * MARGIN if h > w else (w - 2 * MARGIN) / n - 24
+
+
+def form(board):
+    """What makes the storyboard impossible to draw, before its content is judged."""
+    if not isinstance(board, dict):
+        return ["the storyboard must be an object"]
+    langs, scenes = board.get("languages"), board.get("scenes")
+    for key, allowed in (("languages", SPEED), ("formats", SIZES)):
+        chosen = board.get(key)
+        if not isinstance(chosen, list) or not chosen or not all(isinstance(x, str) and x in allowed for x in chosen) or len(set(chosen)) < len(chosen):
+            return [f"{key}: choose one or more of {', '.join(allowed)}, each once"]
+    text = lambda x: isinstance(x, dict) and all(isinstance(x.get(lang), str) and x[lang].strip() for lang in langs)  # noqa: E731
+    if not text(board.get("name")):
+        return ["name: text is missing"]
+    if not isinstance(scenes, list) or not scenes:
+        return ["the storyboard has no scenes"]
+    out = []
+    for n, s in enumerate(scenes, 1):
+        if not isinstance(s, dict) or not all(isinstance(s.get(k), dict) for k in ("title", "say", "visual")):
+            out.append(f"scene {n}: title, say and visual are needed")
+            continue
+        if s.get("seconds") is not None and not number(s["seconds"], .5, LONGEST):
+            out.append(f"scene {n}: seconds must be a number from 0.5 to {LONGEST}")
+        v = s["visual"]
+        kind, data, items = v.get("type"), v.get("data"), v.get("items")
+        if kind == "bars":
+            if not isinstance(data, list) or not data or not all(isinstance(x, list) and len(x) == 2 and text(x[0]) and number(x[1], 0, 1e12) for x in data):
+                out.append(f"scene {n}: bars need data, a list of [name in every language, number that is not negative]")
+            elif not any(x for _, x in data):
+                out.append(f"scene {n}: at least one bar must be larger than 0")
+        elif kind == "steps":
+            if not isinstance(items, list) or not items or not all(map(text, items)):
+                out.append(f"scene {n}: steps need items, a list of names in every language")
+        elif kind == "orbit":
+            if type(v.get("count")) is not int or not 1 <= v["count"] <= 24:
+                out.append(f"scene {n}: orbit needs a count from 1 to 24")
+        else:
+            out.append(f"scene {n}: the visual must be bars, steps or orbit")
+    return out
+
+
+def crowded(v, lang, fmt):
+    """Would labels in this picture touch each other, or be too small to read?"""
+    w, h = SIZES[fmt]
+    if v["type"] == "bars":
+        room = (w - 2 * MARGIN) / len(v["data"]) - 8
+        return any(max(width(name[lang], 28), width(f"{value:g}", 34)) > room for name, value in v["data"])
+    if v["type"] == "steps":
+        box = step_box(len(v["items"]), w, h)
+        return box < 48 or any(step_size(item[lang], box) < SMALLEST for item in v["items"])
+    return False
+
+
 def check(board):
     """Find problems before rendering. Returns a list of messages."""
+    if out := form(board):
+        return out
     out = [f"scene {n}: a fact needs a source with a name and a link (or mark the scene \"no_fact\": true)"
            for n, s in enumerate(board["scenes"], 1) if s.get("no_fact") is not True and not has_source(s)]
     for lang in board["languages"]:
-        if lang not in SPEED:
-            out.append(f"{lang}: unsupported language")
-            continue
         for n, s in enumerate(board["scenes"], 1):
             where = f"{lang} scene {n}"
             if not s["say"].get(lang) or not s["title"].get(lang):
@@ -79,6 +144,8 @@ def check(board):
             for fmt in board["formats"]:
                 if title_size(s["title"][lang], SIZES[fmt][0]) < 34:
                     out.append(f"{where}: the title is too long for {fmt}")
+                if crowded(s["visual"], lang, fmt):
+                    out.append(f"{where}: the labels in the picture do not fit in {fmt}. Use fewer or shorter ones")
             numbers = {x for v in s["title"].values() for x in re.findall(r"\d+(?:\.\d+)?", v)}
             if s["visual"]["type"] == "bars" and not numbers <= {f"{v:g}" for _, v in s["visual"]["data"]}:
                 out.append(f"{where}: the title uses a number that is not in the chart")
@@ -102,9 +169,9 @@ def visual(v, w, h, lang):
         for i, item in enumerate(v["items"]):
             x = cx if tall else MARGIN + (w - 2 * MARGIN) * (i + .5) / n
             y = h * (.34 + .13 * i) if tall else cy
-            bw = w - 2 * MARGIN if tall else (w - 2 * MARGIN) / n - 24
+            bw = step_box(n, w, h)
             parts.append(f'<g class="show" style="animation-delay:{.4 * i:.1f}s"><rect class="box" x="{x - bw / 2:.0f}" y="{y - 50:.0f}" width="{bw:.0f}" height="100" rx="12"/>'
-                         f'<text x="{x:.0f}" y="{y + 10:.0f}" font-size="{min(30, title_size(item[lang], bw + 2 * MARGIN - 24)):.0f}">{escape(item[lang])}</text></g>')
+                         f'<text x="{x:.0f}" y="{y + 10:.0f}" font-size="{step_size(item[lang], bw):.0f}">{escape(item[lang])}</text></g>')
     elif v["type"] == "orbit":
         r = min(w, h) * .2
         parts.append(f'<circle class="box" cx="{cx:.0f}" cy="{cy:.0f}" r="{r:.0f}"/>')

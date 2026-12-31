@@ -7,14 +7,17 @@
 The animation is never played. Each frame is numbered, the page is set to that frame's exact time, and then it is
 photographed, so a slow computer gives the same video as a fast one. Frames where nothing moves are photographed once.
 The idea comes from HyperFrames (https://github.com/heygen-com/hyperframes); no code was copied.
+Everything is made in a hidden folder first. The files in the output folder change together, and only after every video is finished.
 Set CHROME or FFMPEG to a program path if it is not found.
 """
 import argparse
 import base64
 import contextlib
+import hashlib
 import json
 import math
 import os
+import secrets
 import shutil
 import signal
 import socket
@@ -70,6 +73,8 @@ SETUP = """async (style) => {
     const picture = scenes.find((s) => !s.hasAttribute("hidden")), line = lines.find((p) => !p.hidden);
     const boxes = [...picture.querySelectorAll("text, rect, circle")].map((e) => e.getBoundingClientRect());
     if (boxes.some((b) => b.bottom > innerHeight || b.top < 0 || b.left < 0 || b.right > innerWidth)) return "picture";
+    const words = [...picture.querySelectorAll("text")].map((e) => e.getBoundingClientRect());
+    if (words.some((a, i) => words.some((b, j) => j > i && a.left < b.right && b.left < a.right && a.top < b.bottom - 2 && b.top < a.bottom - 2))) return "labels";
     for (let size = 30; size >= 22; size -= 1) {
       line.style.fontSize = size + "px";
       if (line.getBoundingClientRect().top >= Math.max(...boxes.map((b) => b.bottom)) + 4) return moves;
@@ -161,7 +166,8 @@ def chrome():
                    "--hide-scrollbars", "--disable-lcd-text", "--font-render-hinting=none", "--force-color-profile=srgb"]
         if getattr(os, "geteuid", lambda: 1)() == 0:
             command.append("--no-sandbox")  # Chrome refuses to start as root with its sandbox, for example in a container
-        process = subprocess.Popen([*command, "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen([*command, "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   env={**os.environ, "TMPDIR": profile, "TMP": profile, "TEMP": profile})  # what Chrome leaves behind goes too
         try:
             ready, limit = Path(profile) / "DevToolsActivePort", time.monotonic() + 30
             while not (ready.exists() and ready.read_text().count("\n")):
@@ -172,7 +178,13 @@ def chrome():
             with local.open(f"http://127.0.0.1:{ready.read_text().split()[0]}/json/list", timeout=30) as r:
                 url = next(t["webSocketDebuggerUrl"] for t in json.load(r) if t["type"] == "page")
             with contextlib.closing(Page(url)) as page:
-                yield page
+                try:
+                    yield page
+                finally:
+                    with contextlib.suppress(OSError):
+                        page.send(b'{"id": 0, "method": "Browser.close"}')
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        process.wait(5)
         finally:
             process.terminate()
             try:
@@ -206,6 +218,8 @@ def load(page, html, lines, size, scale=1.5, subtitles=True):
         where = f"{Path(html).stem} scene {n}"
         if moving[start] == "picture":
             raise ValueError(f"{where}: the picture is larger than the frame. Use fewer or shorter items")
+        if moving[start] == "labels":
+            raise ValueError(f"{where}: labels in the picture cover each other. Use fewer or shorter ones")
         if moving[start] == "text":
             raise ValueError(f"{where}: the subtitle does not fit under the picture. Shorten it, use fewer items, or use --no-subtitles" if subtitles
                              else f"{where}: the picture leaves no room for the source. Use fewer items")
@@ -215,7 +229,7 @@ def load(page, html, lines, size, scale=1.5, subtitles=True):
 def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
     """Write one MP4. Returns (frames in the video, frames photographed)."""
     moving = load(page, html, lines, size, scale, subtitles)
-    part = target.with_suffix(".part.mp4")
+    part = target.with_name(f".{target.stem}.{secrets.token_hex(4)}.part.mp4")  # never shared with another render
     command = [find(["ffmpeg"], "FFMPEG"), "-y", "-loglevel", "error", "-f", "image2pipe", "-c:v", "png", "-framerate", str(fps), "-i", "-",
                "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-crf", "18",
                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", str(part)]
@@ -251,6 +265,46 @@ def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
     return total, taken
 
 
+@contextlib.contextmanager
+def alone(out):
+    """Only one render at a time may write to a folder. The system ends the lock with the program, however that ends."""
+    user = getattr(os, "getuid", lambda: 0)()
+    name = f"explainer-{user}-{hashlib.sha256(os.path.normcase(out.resolve()).encode()).hexdigest()[:16]}.lock"
+    handle = os.open(Path(tempfile.gettempdir()) / name, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            raise OSError(f"another render is writing to {out}. Wait for it, or choose another folder") from e
+        yield
+    finally:
+        os.close(handle)
+
+
+def publish(made, out, spare):
+    """Move finished files to the output folder. If one cannot be moved, the files that were there come back."""
+    out.mkdir(parents=True, exist_ok=True)
+    done = []
+    try:
+        for file in made:
+            target, old = out / file.name, spare / file.name
+            if target.exists():
+                os.replace(target, old)
+            done.append((target, old))
+            os.replace(file, target)
+    except BaseException:
+        for target, old in done:
+            target.unlink(missing_ok=True)
+            if old.exists():
+                os.replace(old, target)
+        raise
+
+
 def main(argv=None):
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -267,36 +321,43 @@ def main(argv=None):
         sys.exit("Stopped")
     for s in stops:
         signal.signal(s, stop)
-    started = False
     try:
         try:
             board = json.loads(Path(a.storyboard).read_text(encoding="utf-8"))
+            if problems := studio.check(board):
+                raise ValueError("fix the storyboard first:\n  " + "\n  ".join(problems))
             versions = {f"{lang}.{fmt.replace(':', 'x')}": (lang, fmt) for lang in board["languages"] for fmt in board["formats"]}
             if unknown := set(a.only or []) - set(versions):
                 raise ValueError(f"{', '.join(sorted(unknown))} is not in this storyboard. Choose from {', '.join(versions)}")
-            if not board["scenes"]:
-                raise ValueError("the storyboard has no scenes")
-            if problems := studio.check(board):
-                raise ValueError("fix the storyboard first:\n  " + "\n  ".join(problems))
             find(BROWSERS, "CHROME"), find(["ffmpeg"], "FFMPEG")
             jobs = {name: (studio.timeline(board, versions[name][0]), studio.SIZES[versions[name][1]]) for name in dict.fromkeys(a.only or versions)}
-            draft = tempfile.TemporaryDirectory()
-            studio.build(board, draft.name)
-        except (TypeError, AttributeError, KeyError, ArithmeticError) as e:
+        except (TypeError, AttributeError, KeyError, ArithmeticError, RecursionError) as e:
             raise ValueError(f"the storyboard is not in the expected form ({type(e).__name__}: {e})") from e
-        with draft, chrome() as page:
-            for name, (lines, size) in jobs.items():  # every version is checked before anything in the output folder changes
-                load(page, Path(draft.name) / f"video.{name}.html", lines, size, subtitles=not a.no_subtitles)
-            started = True
-            studio.build(board, a.out)
+        out = Path(a.out).resolve()
+        if out.exists() and not out.is_dir():
+            raise ValueError(f"{out} is not a folder")
+        near = next(p for p in (out, *out.parents) if p.exists())  # on the same disk, so that finished files are moved and not copied
+        with alone(out), tempfile.TemporaryDirectory(prefix=".render-", dir=near, ignore_cleanup_errors=True) as work, chrome() as page:
+            new, spare = Path(work) / "new", Path(work) / "old"
+            spare.mkdir()
+            studio.build(board, new)
+            html = {name: new / f"video.{name}.html" for name in jobs}
+            for name, (lines, size) in jobs.items():  # every version is checked before the first long render
+                load(page, html[name], lines, size, subtitles=not a.no_subtitles)
             for name, (lines, size) in jobs.items():
-                target, begun = Path(a.out) / f"video.{name}.mp4", time.monotonic()
-                total, taken = render(page, Path(a.out) / f"video.{name}.html", lines, size, target, subtitles=not a.no_subtitles)
+                target, begun = new / f"video.{name}.mp4", time.monotonic()
+                total, taken = render(page, html[name], lines, size, target, subtitles=not a.no_subtitles)
                 print(f"{target.name}: {total / 30:.1f} s, {total} frames ({taken} photographed), made in {time.monotonic() - begun:.0f} s", flush=True)
+            made = [new / f"subtitles.{lang}.srt" for lang in dict.fromkeys(versions[name][0] for name in jobs)]
+            made += [new / f"video.{name}.{kind}" for name in jobs for kind in ("html", "mp4")]
+            for s in (*stops, signal.SIGINT):
+                signal.signal(s, signal.SIG_IGN)  # from here it takes a moment, and stopping halfway would mix old and new files
+            publish(made, out, spare)
+        print(f"{len(made)} files are ready in {a.out}")
     except KeyboardInterrupt:
         sys.exit("Stopped")
     except (OSError, ValueError) as e:
-        sys.exit(f"Could not render: {e}" + ("\nVideos not listed above were not updated." if started else ""))
+        sys.exit(f"Could not render: {e}\nNothing in the output folder was changed.")
 
 
 if __name__ == "__main__":

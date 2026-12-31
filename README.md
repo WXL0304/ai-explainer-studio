@@ -33,6 +33,8 @@ python render.py examples/storyboard.json out
 
 This writes four silent 1080p videos with burned-in subtitles. `--only en.16x9` makes one version. `--no-subtitles` leaves the narration out, so you can upload the `.srt` file separately; the sources stay in the picture. If a program is not found, set `CHROME` or `FFMPEG` to its path.
 
+The videos, pages and subtitles are made in a hidden folder and moved to the output folder together at the end. If a render fails or is stopped, the files that were there stay as they were. `--only` changes only the files of that version. Two renders can run at once in different folders; a second one for the same folder is refused.
+
 ## How it works
 
 1. The storyboard holds each scene's title, narration and visual, in every language.
@@ -49,10 +51,10 @@ Measured on 15 December 2026, with the source check and the update time added on
 | Check | Result |
 |---|---|
 | Sample storyboard | 3 scenes became 4 animated pages and 2 subtitle files with no layout or timing problems |
-| Planted storyboard errors | 5 of 5 kinds found in the tests, including a fact without a source |
+| Planted storyboard errors | Every kind in the tests is found, such as a fact without a source, a negative length and labels that touch |
 | Sources in the sample | 3 of 3 factual scenes name one |
 | One sentence changed in both languages | All 4 pages and 2 subtitle files rebuilt in 0.1 to 0.4 seconds in five runs. This is computer time only and leaves out writing the sentence |
-| MP4 export | 4 videos at 1080p in about 70 seconds on a 4-core cloud computer. Made again on the same computer, they were the same byte for byte, also with several renders running at once |
+| MP4 export | 4 videos at 1080p in about 70 seconds on a 4-core cloud computer. Made again on the same computer, they were the same byte for byte, also with several renders running at once in different folders. Tested on Linux only |
 | Private workflow, for comparison | A 3-shot vertical video rendered with no layout warnings, once in English and once in Chinese |
 
 <!-- self-check:start -->
@@ -127,7 +129,8 @@ Where points were lost, and how to win them back:
 
 - This demo has no sound. MP4 videos are silent.
 - Videos made on two computers can differ slightly, because fonts and browser versions differ.
-- Text width is estimated, so very unusual fonts could still overflow.
+- `render.py` has not been run on Windows or macOS, or with Edge.
+- Text width is estimated, so very unusual fonts could still overflow in the web pages. `render.py` measures the drawn text and stops if labels cover each other.
 - It has three kinds of visual: bars, steps and orbit.
 
 ## License
