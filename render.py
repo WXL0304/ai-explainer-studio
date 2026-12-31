@@ -226,13 +226,14 @@ def load(page, html, lines, size, scale=1.5, subtitles=True):
     return moving
 
 
-def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
-    """Write one MP4. Returns (frames in the video, frames photographed)."""
+def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True, mark=""):
+    """Write one MP4, with a mark in its comment field. Returns (frames in the video, frames photographed)."""
     moving = load(page, html, lines, size, scale, subtitles)
     part = target.with_name(f".{target.stem}.{secrets.token_hex(4)}.part.mp4")  # never shared with another render
     command = [find(["ffmpeg"], "FFMPEG"), "-y", "-loglevel", "error", "-f", "image2pipe", "-c:v", "png", "-framerate", str(fps), "-i", "-",
                "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-crf", "18",
-               "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", str(part)]
+               "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart",
+               "-metadata", f"comment={mark}", str(part)]
     total = taken = 0
     try:
         with tempfile.TemporaryFile() as log:
@@ -263,32 +264,6 @@ def render(page, html, lines, size, target, fps=30, scale=1.5, subtitles=True):
     finally:
         part.unlink(missing_ok=True)
     return total, taken
-
-
-@contextlib.contextmanager
-def alone(out):
-    """Only one render at a time may write to a folder. The system ends the lock with the program, however that ends."""
-    made = not out.exists()
-    out.mkdir(parents=True, exist_ok=True)
-    windows = os.name == "nt"  # it cannot lock a folder, so there a small file in it is locked
-    handle = os.open(out / ".render.lock", os.O_CREAT | os.O_RDWR) if windows else os.open(out, os.O_RDONLY)
-    try:
-        try:
-            if windows:
-                import msvcrt
-                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as e:
-            raise OSError(f"another render is writing to {out}. Wait for it, or choose another folder") from e
-        yield
-        made = False
-    finally:
-        os.close(handle)
-        if made:
-            with contextlib.suppress(OSError):
-                out.rmdir()  # only if it is still empty
 
 
 def replaceable(names, out):
@@ -334,24 +309,23 @@ def publish(made, out, work):
 def check_subtitles(board, jobs, versions, out):
     """Both formats of a language share one subtitle file. It may not change while a video beside it stays as it was."""
     for lang in dict.fromkeys(versions[name][0] for name in jobs):
-        file = out / f"subtitles.{lang}.srt"
-        others = [n for n in (f"{lang}.{fmt.replace(':', 'x')}" for fmt in studio.SIZES) if n not in jobs and any((out / f"video.{n}.{kind}").exists() for kind in ("mp4", "html"))]
-        if others and not (file.is_file() and file.read_bytes() == studio.srt(board, lang).encode()):
-            if gone := [n for n in others if n not in versions]:
-                raise ValueError(f"the subtitles in {lang} changed, so {', '.join(gone)} in {out} would no longer match them, and this storyboard "
-                                 "does not make that version. Move its files away, or use another folder")
-            raise ValueError(f"the subtitles in {lang} changed, so {', '.join(others)} in {out} would no longer match them. "
-                             f"Render these too: {' '.join('--only ' + n for n in (*jobs, *others))}")
+        others = [n for n in studio.outdated(board, lang, out) if n not in jobs]
+        if gone := [n for n in others if n not in versions]:
+            raise ValueError(f"{', '.join(gone)} in {out} was made with other subtitles, and this storyboard does not make that version. "
+                             "Move its files away, or use another folder")
+        if others:
+            raise ValueError(f"{', '.join(others)} in {out} was made with other subtitles than this storyboard has now. "
+                             f"Render these together: {' '.join('--only ' + n for n in (*jobs, *others))}")
 
 
-def make(page, board, jobs, new, subtitles):
+def make(page, board, jobs, versions, new, subtitles):
     """Every page, subtitle and video, in a folder of their own."""
     studio.build(board, new)
     for name, (lines, size) in jobs.items():  # every version is checked before the first long render
         load(page, new / f"video.{name}.html", lines, size, subtitles=subtitles)
     for name, (lines, size) in jobs.items():
         target, begun = new / f"video.{name}.mp4", time.monotonic()
-        total, taken = render(page, new / f"video.{name}.html", lines, size, target, subtitles=subtitles)
+        total, taken = render(page, new / f"video.{name}.html", lines, size, target, subtitles=subtitles, mark=studio.mark(board, versions[name][0]))
         print(f"{target.name}: {total / 30:.1f} s, {total} frames ({taken} photographed), made in {time.monotonic() - begun:.0f} s", flush=True)
 
 
@@ -389,18 +363,21 @@ def main(argv=None):
             raise ValueError(f"{out} is not a folder")
         made = [f"subtitles.{lang}.srt" for lang in dict.fromkeys(versions[name][0] for name in jobs)]
         made += [f"video.{name}.{kind}" for name in jobs for kind in ("html", "mp4")]
-        with alone(out):
+        with studio.alone(out):
             replaceable(made, out)
             check_subtitles(board, jobs, versions, out)
             for left in out.glob(".render-*"):  # from a render that was killed; no other one is running now
-                if (left / MARK).is_file() and not left.is_symlink() and not (left / "old").exists():
-                    shutil.rmtree(left, ignore_errors=True)
+                if (left / MARK).is_file() and not left.is_symlink():
+                    if (left / "old").exists():
+                        print(f"An earlier render was cut off while it replaced files. The files from before it are in {left / 'old'}", file=sys.stderr)
+                    else:
+                        shutil.rmtree(left, ignore_errors=True)
             work = Path(tempfile.mkdtemp(prefix=".render-", dir=out))  # on the same disk, so that finished files are moved and not copied
             keep = False
             (work / MARK).touch()
             try:
                 with chrome() as page:
-                    make(page, board, jobs, work / "new", not a.no_subtitles)
+                    make(page, board, jobs, versions, work / "new", not a.no_subtitles)
                 for s in (*stops, signal.SIGINT):
                     signal.signal(s, signal.SIG_IGN)  # from here it takes a moment, and stopping halfway would mix old and new files
                 publish([work / "new" / name for name in made], out, work)

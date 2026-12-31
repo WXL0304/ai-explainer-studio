@@ -59,7 +59,7 @@ class Studio(unittest.TestCase):
             "steps need items": [{"visual": {"type": "steps", "items": x}} for x in ([], None, ["A"], [{"en": "A"}])],
             "orbit needs": [{"visual": {"type": "orbit", "count": x}} for x in (0, -1, 2.5, 500, None)],
             "bars, steps or orbit": [{"visual": {"type": "pie"}}],
-            "must be text": [{"title": {"en": 5, "zh": "B"}}, {"say": {"en": "A", "zh": 5}}],
+            "must be text": [{"title": {"en": "A", "zh": "B", "fr": 5}}, {"title": {"en": 5, "zh": "B"}}, {"say": {"en": "A", "zh": 5}}],
             "text is missing": [{"title": {"en": "\u200b", "zh": "B"}}, {"say": {"en": "A plain heater.", "zh": "  "}}],
             "are needed": [{"title": "A"}, {"say": None}, {"visual": []}],
         }.items():
@@ -78,11 +78,24 @@ class Studio(unittest.TestCase):
         self.assertEqual(self.changed(lambda x: x.update(seconds=None, title=name, visual=bars(0, 2.5))), [])
 
     def test_chart_values_keep_every_digit(self):
-        for value, text in ((1234567, "1234567"), (10 ** 12, "1000000000000"), (.1 + .2, "0.3"), (.00001, "0.00001"), (3.0, "3")):
+        for value, text in ((1234567, "1234567"), (10 ** 12, "1000000000000"), (123456.78901234567, "123456.78901234567"), (2.50, "2.5"), (100, "100"), (.00001, "0.00001"), (3.0, "3")):
             self.assertEqual(s.shown(value), text)
         visual = {"type": "bars", "data": [[{"en": "A", "zh": "B"}, 1234567]]}
         self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "1,234,567 sold", "zh": "1234567"})), [])
+        for title, found in (("-1 today", ["-1"]), ("\N{MINUS SIGN}1", ["-1"]), ("2020-2025", ["2020", "2025"]), ("A4", ["4"]), ("1,234.5", ["1234.5"])):
+            self.assertEqual(s.numbers(title), found)
+        self.assertIn("not in the chart", self.changed(lambda x: x.update(visual=visual, title={"en": "-1234567", "zh": "B"}))[0])
         self.assertIn(">1234567<", s.visual(visual, 1280, 720, "en"))
+
+    def test_a_scene_is_long_enough_for_its_picture(self):
+        steps = {"type": "steps", "items": [{"en": x, "zh": x} for x in ("Absorb", "Compress", "Release")]}
+        short = lambda seconds, visual: self.changed(lambda x: x.update(seconds=seconds, visual=visual, say={"en": "Go.", "zh": "走"}, title={"en": "A", "zh": "B"}))  # noqa: E731
+        self.assertIn("0.5 s is too short; the picture needs 1.8 s to appear", short(.5, steps)[0])
+        self.assertEqual(short(1.8, steps), [])
+        self.assertEqual(short(None, steps), [])  # without a length, the scene waits for its picture
+        self.assertEqual(s.seconds({"say": {"en": "Go."}, "visual": {**steps, "items": steps["items"] * 3}}, "en"), 4.2)
+        self.assertIn("too short", short(2, {"type": "orbit", "count": 24})[0])
+        self.assertIn("too short", short(1, {"type": "bars", "data": [[{"en": "A", "zh": "B"}, 1]] * 2})[0])
 
     def test_labels_that_touch_or_are_too_small_are_refused(self):
         long = {"en": "Conventional electric resistance heater at home", "zh": "普通电阻式电暖器"}
@@ -90,7 +103,7 @@ class Studio(unittest.TestCase):
                        {"type": "steps", "items": [{"en": "A", "zh": "B"}] * 40}, {"type": "steps", "items": [{"en": "A", "zh": "B"}] * 6}):
             found = self.changed(lambda x: x.update(visual=visual, title={"en": "Title", "zh": "标题"}))
             self.assertTrue(found)
-            self.assertTrue(all("labels in the picture do not fit" in f for f in found), found)
+            self.assertTrue(all("labels in the picture do not fit" in f or "too short" in f for f in found) and "do not fit" in str(found), found)
         for names in (("Conventional", "Heat pump", "Hybrid"), ("Air source heat pump", "Gas heater")):  # these fit when drawn
             visual = {"type": "bars", "data": [[{"en": n, "zh": "热泵"}, i + 1] for i, n in enumerate(names)]}
             self.assertEqual(self.changed(lambda x: x.update(visual=visual, title={"en": "Title", "zh": "标题"})), [])
@@ -210,29 +223,64 @@ class Render(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d)
             r.check_subtitles(BOARD, {"en.16x9": 0}, versions, out)  # an empty folder
-            (out / "video.en.9x16.mp4").write_text("old")
-            (out / "subtitles.en.srt").write_text(s.srt(BOARD, "en"), encoding="utf-8", newline="\n")
+            (out / "video.en.9x16.mp4").write_text("... " + s.mark(BOARD, "en"))
+            (out / "video.en.9x16.html").write_text(s.page(BOARD, "en", "9:16"), encoding="utf-8")
             r.check_subtitles(BOARD, {"en.16x9": 0}, versions, out)  # the same subtitles
             changed = copy.deepcopy(BOARD)
             changed["scenes"][0]["say"]["en"] = "Something else."
             with self.assertRaisesRegex(ValueError, "--only en.16x9 --only en.9x16"):
                 r.check_subtitles(changed, {"en.16x9": 0}, versions, out)
             r.check_subtitles(changed, dict.fromkeys(versions, 0), versions, out)
+            s.build(changed, out)  # new pages and subtitles do not make the old video new
+            with self.assertRaisesRegex(ValueError, "--only en.16x9 --only en.9x16"):
+                r.check_subtitles(changed, {"en.16x9": 0}, versions, out)
+            (out / "video.en.9x16.mp4").unlink()
+            r.check_subtitles(changed, {"en.16x9": 0}, versions, out)
+            (out / "video.en.9x16.html").write_text(s.page(BOARD, "en", "9:16"), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "does not make that version"):  # a format that left the storyboard
                 r.check_subtitles(changed, {"en.16x9": 0}, {"en.16x9": ("en", "16:9")}, out)
 
     def test_two_renders_cannot_write_to_one_folder(self):
         with tempfile.TemporaryDirectory() as d:
-            script = "import render, sys, pathlib\nwith render.alone(pathlib.Path(sys.argv[1])): print('in')"
+            script = "import render, sys, pathlib\nwith render.studio.alone(pathlib.Path(sys.argv[1])): print('in')"
             second = lambda folder, **env: subprocess.run([sys.executable, "-c", script, folder], capture_output=True, text=True, cwd=ROOT, env={**os.environ, **env})  # noqa: E731
-            with r.alone(Path(d)):
+            with s.alone(Path(d)):
+                build = subprocess.run([sys.executable, str(ROOT / "studio.py"), str(ROOT / "examples" / "storyboard.json"), d], capture_output=True, text=True)
+                self.assertIn("another render is writing", build.stderr)
                 self.assertIn("another render is writing", second(d).stderr)
                 self.assertIn("another render is writing", second(d, TMPDIR=str(ROOT)).stderr)  # the lock does not depend on the settings
                 self.assertEqual(second(d + "/other").stdout.strip(), "in")
             self.assertEqual(second(d).stdout.strip(), "in")
-            with self.assertRaises(ValueError), r.alone(Path(d) / "new"):
+            with self.assertRaises(ValueError), s.alone(Path(d) / "new"):
                 raise ValueError
             self.assertFalse((Path(d) / "new").exists())
+
+    @unittest.skipIf(os.name == "nt", "Windows locks a file in the folder")
+    def test_a_folder_that_is_removed_or_replaced_while_waiting_is_not_used(self):
+        import fcntl
+        real = fcntl.flock
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out"
+            # One program made the folder, but another one locks it first. The first must leave the folder alone.
+            other = []
+
+            def late(handle, how):
+                if not other:
+                    other.append(os.open(out, os.O_RDONLY))
+                    real(other[0], how)
+                real(handle, how)
+            with mock.patch.object(fcntl, "flock", late), self.assertRaisesRegex(OSError, "another render"), s.alone(out):
+                pass
+            self.assertTrue(out.exists())
+            os.close(other[0])
+
+            # The folder is replaced between opening and locking it: the lock is on the wrong folder and must not count.
+            def swapped(handle, how):
+                out.rename(Path(d) / "gone"), out.mkdir()
+                real(handle, how)
+            with mock.patch.object(fcntl, "flock", swapped), self.assertRaisesRegex(OSError, "another render"), s.alone(out):
+                pass
+            self.assertTrue(out.exists())
 
     @unittest.skipIf(os.name == "nt" or missing_program() and not os.environ.get("RENDER_TESTS"), missing_program() or "uses a shell script")
     def test_a_failed_render_changes_nothing(self):
@@ -274,29 +322,32 @@ class Render(unittest.TestCase):
     def test_video(self):
         board = copy.deepcopy(BOARD)
         for scene in board["scenes"]:
-            scene["say"]["en"], scene["seconds"] = "Short.", 1.5
+            scene["say"]["en"], scene["seconds"] = "Short.", 2
         lines = s.timeline(board, "en")
         with tempfile.TemporaryDirectory() as d, r.chrome() as page:
             html, video = Path(d) / "a.html", Path(d) / "a.mp4"
             html.write_text(s.page(board, "en", "16:9"), encoding="utf-8")
             again = lambda target: r.render(page, html, lines, (1280, 720), target, scale=.25)  # noqa: E731
             total, taken = again(video)
-            self.assertEqual(total, 135)
-            self.assertLess(taken, 125)
+            self.assertEqual(total, 180)
+            self.assertLess(taken, 160)
+            self.assertNotIn(s.mark(board, "en").encode(), video.read_bytes())
             again(Path(d) / "b.mp4")
+            r.render(page, html, lines, (1280, 720), Path(d) / "e.mp4", scale=.25, mark=s.mark(board, "en"))
+            self.assertIn(s.mark(board, "en").encode(), (Path(d) / "e.mp4").read_bytes())
             self.assertEqual(video.read_bytes(), (Path(d) / "b.mp4").read_bytes())
 
             # A frame depends on its time only, not on what was shown before; and no two moments of a movement are the same.
             photos = {}
-            for t in (3.2, 0, 3.6, 3.2, .3, 0):
-                page.run(f"seek({t}, {3.0 if t >= 3 else 0})")
+            for t in (4.2, 0, 4.6, 4.2, .3, 0):
+                page.run(f"seek({t}, {4.0 if t >= 4 else 0})")
                 photos.setdefault(t, set()).add(page.photo())
             self.assertEqual([len(p) for p in photos.values()], [1] * 4)
             self.assertEqual(len(set.union(*photos.values())), 4)
 
             # The finished file has the right size and length, and shows the blue bars of the last scene at the end.
             raw = subprocess.run([r.find(["ffmpeg"], "FFMPEG"), "-loglevel", "error", "-i", str(video), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
-            self.assertEqual(len(raw), 135 * 320 * 180 * 3)
+            self.assertEqual(len(raw), 180 * 320 * 180 * 3)
             last = raw[-320 * 180 * 3:]
             blue = sum(last[i + 2] > 200 and last[i] < 90 for i in range(0, len(last), 3))
             self.assertGreater(blue, 3000)
@@ -315,7 +366,7 @@ class Render(unittest.TestCase):
             html.write_text(s.page(board, "en", "9:16"), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "scene 2: the picture is larger"):
                 r.load(page, html, lines, (720, 1280), subtitles=False)
-            self.assertEqual(sorted(p.name for p in Path(d).glob("*.mp4")), ["a.mp4", "b.mp4", "d.mp4"])
+            self.assertEqual(sorted(p.name for p in Path(d).glob("*.mp4")), ["a.mp4", "b.mp4", "d.mp4", "e.mp4"])
 
             # Labels that cover each other are found in the drawn page too, whatever the estimate in studio.py says.
             board["scenes"][2]["visual"]["data"][0][0]["en"] = board["scenes"][2]["visual"]["data"][1][0]["en"] = "Conventional electric resistance heater at home"

@@ -4,12 +4,15 @@
 
 One storyboard holds every language. Subtitles, animation timing and the checks all read the same file.
 """
+import contextlib
+import hashlib
 import json
 import math
+import os
 import re
 import sys
-from html import escape
 from decimal import Decimal
+from html import escape
 from pathlib import Path
 
 SIZES = {"16:9": (1280, 720), "9:16": (720, 1280)}
@@ -17,6 +20,7 @@ SPEED = {"en": 15, "zh": 5}        # comfortable narration, characters per secon
 READ_LIMIT = {"en": 20, "zh": 9}   # fastest subtitle speed allowed
 MARGIN = 60
 SMALLEST = 16                      # smallest label in a picture, in the units of SIZES
+HOLD = .5                          # seconds a finished picture stays, at least
 LONGEST = 600                      # seconds for one scene
 
 
@@ -28,10 +32,15 @@ def duration(text, lang):
 def timeline(board, lang):
     out, t = [], 0.0
     for s in board["scenes"]:
-        d = s.get("seconds") or duration(s["say"][lang], lang)
+        d = seconds(s, lang)
         out.append((round(t, 2), round(t + d, 2), s))
         t += d
     return out
+
+
+def seconds(scene, lang):
+    """Length of one scene: as asked, or long enough for its narration and for its picture to appear."""
+    return scene.get("seconds") or max(duration(scene["say"][lang], lang), round(motion(scene["visual"]) + HOLD, 2))
 
 
 def stamp(t):
@@ -76,7 +85,19 @@ def visible(text):
 
 def shown(value):
     """A chart value as it is drawn: every digit, never 1.2e+06."""
-    return format(Decimal(f"{value:.15g}"), "f")
+    text = format(Decimal(repr(value)), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def numbers(title):
+    """The numbers in a title. A minus sign counts, but not the dash in 2020-2025; 1,234 is 1234."""
+    title = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", title).replace("\N{MINUS SIGN}", "-")
+    return re.findall(r"(?:(?<![\w%.)])-)?\d+(?:\.\d+)?", title)
+
+
+def motion(v):
+    """Seconds until a picture is complete. The numbers are those of the animations in visual() and page()."""
+    return {"bars": lambda: .25 * (len(v["data"]) - 1) + .8, "steps": lambda: .4 * (len(v["items"]) - 1) + .5, "orbit": lambda: .15 * (v["count"] - 1) + .5}[v["type"]]()
 
 
 def step_size(text, box):
@@ -107,7 +128,7 @@ def form(board):
         if not isinstance(s, dict) or not all(isinstance(s.get(k), dict) for k in ("title", "say", "visual")):
             out.append(f"scene {n}: title, say and visual are needed")
             continue
-        if not all(isinstance(s[k].get(lang, ""), str) for k in ("title", "say") for lang in langs):
+        if not all(isinstance(x, str) for k in ("title", "say") for x in s[k].values()):
             out.append(f"scene {n}: title and say must be text")
         if s.get("seconds") is not None and not number(s["seconds"], .5, LONGEST):
             out.append(f"scene {n}: seconds must be a number from 0.5 to {LONGEST}")
@@ -153,16 +174,18 @@ def check(board):
             if not visible(s["say"].get(lang, "")) or not visible(s["title"].get(lang, "")):
                 out.append(f"{where}: text is missing")
                 continue
-            length = s.get("seconds") or duration(s["say"][lang], lang)
+            length = seconds(s, lang)
             if len(s["say"][lang]) / length > READ_LIMIT[lang]:
                 out.append(f"{where}: {len(s['say'][lang])} characters in {length:g} s is too fast to read")
+            if s.get("seconds") and length < motion(s["visual"]) + HOLD - .001:
+                out.append(f"{where}: {length:g} s is too short; the picture needs {motion(s['visual']) + HOLD:g} s to appear")
             for fmt in board["formats"]:
                 if title_size(s["title"][lang], SIZES[fmt][0]) < 34:
                     out.append(f"{where}: the title is too long for {fmt}")
                 if crowded(s["visual"], lang, fmt):
                     out.append(f"{where}: the labels in the picture do not fit in {fmt}. Use fewer or shorter ones")
-            numbers = {x for v in s["title"].values() for x in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", v))}
-            if s["visual"]["type"] == "bars" and not numbers <= {shown(v) for _, v in s["visual"]["data"]}:
+            told = {x for v in s["title"].values() for x in numbers(v)}
+            if s["visual"]["type"] == "bars" and not told <= {shown(v) for _, v in s["visual"]["data"]}:
                 out.append(f"{where}: the title uses a number that is not in the chart")
     return out
 
@@ -259,6 +282,58 @@ draw(); requestAnimationFrame(tick);
 """
 
 
+def mark(board, lang):
+    """Written into each MP4, to tell later whether it belongs to the same subtitles."""
+    return "subtitles " + hashlib.sha256(srt(board, lang).encode()).hexdigest()
+
+
+def outdated(board, lang, out):
+    """The versions in a folder whose video or page was made with other subtitles than this storyboard has now."""
+    told = lambda html: re.findall(r'data-end="(.*?)"|<p hidden>(.*?)(?:<small>|</p>)', html, re.S)  # noqa: E731
+    out_of_step = []
+    for fmt in SIZES:
+        name = f"{lang}.{fmt.replace(':', 'x')}"
+        video, html = out / f"video.{name}.mp4", out / f"video.{name}.html"
+        if video.is_file() and mark(board, lang).encode() not in video.read_bytes() or \
+                html.is_file() and told(html.read_text(encoding="utf-8", errors="replace")) != told(page(board, lang, fmt)):
+            out_of_step.append(name)
+    return out_of_step
+
+
+@contextlib.contextmanager
+def alone(out):
+    """Only one program at a time may write to a folder. The system ends the lock with the program, however that ends."""
+    busy = f"another render is writing to {out}. Wait for it, or choose another folder"
+    made, mine = not out.exists(), False
+    out.mkdir(parents=True, exist_ok=True)
+    windows = os.name == "nt"  # it cannot lock a folder, so there a small file in it is locked
+    path = out / ".render.lock" if windows else out
+    try:
+        handle = os.open(path, os.O_CREAT | os.O_RDWR if windows else os.O_RDONLY)
+    except FileNotFoundError as e:
+        raise OSError(busy) from e  # the other one just removed the folder it had made
+    try:
+        try:
+            if windows:
+                import msvcrt
+                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not os.path.samestat(os.fstat(handle), os.stat(path)):  # locked, but no longer the folder with this name
+                raise OSError("replaced")
+        except OSError as e:
+            raise OSError(busy) from e
+        mine = True
+        yield
+        made = False
+    finally:
+        if made and mine:  # only the one that holds the lock may remove the folder, and only before it lets go
+            with contextlib.suppress(OSError):
+                out.rmdir()  # only if it is still empty
+        os.close(handle)
+
+
 def build(board, out):
     problems = check(board)
     if problems:
@@ -281,15 +356,20 @@ def main():
         sys.exit(__doc__)
     try:
         board = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-        made = build(board, sys.argv[2])
+        if problems := check(board):
+            raise ValueError("fix the storyboard first:\n  " + "\n  ".join(problems))
+        out = Path(sys.argv[2]).resolve()
+        with alone(out):
+            made = build(board, out)
+            old = [name for lang in board["languages"] for name in outdated(board, lang, out)]
     except (OSError, ValueError, KeyError, RecursionError) as e:
         sys.exit(f"Could not build: {e}")
     for lang in board["languages"]:
         print(f"{lang}: {timeline(board, lang)[-1][1]:.1f} s, {len(board['scenes'])} scenes, no layout or timing problems")
     print("sources: {} of {} factual scenes".format(*sourced(board)))
     print("\n".join(made))
-    if old := [name for name in made if (Path(sys.argv[2]) / name).with_suffix(".mp4").exists()]:
-        print(f"{len(old)} MP4 video(s) in this folder were made earlier. If the storyboard changed, run render.py again")
+    if old:
+        print(f"These no longer match the subtitles: {', '.join(old)}. Run render.py again")
 
 
 if __name__ == "__main__":
