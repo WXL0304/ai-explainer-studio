@@ -78,6 +78,13 @@ def undisturbed():
             signal.signal(getattr(signal, name), signal.SIG_DFL if handler is None else handler)
 
 
+def ignore_stops():
+    """Until the program ends: all files are made, so stopping now would only say "Stopped" although they are in place."""
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+
+
 @undisturbed()
 def publish(made, out, work):
     """Move finished files to the output folder. If one cannot be moved, the files that were there come back."""
@@ -111,8 +118,10 @@ def publish(made, out, work):
 @contextlib.contextmanager
 def workplace(out):
     """A hidden folder on the same disk, so that finished files are moved and not copied. It goes away afterwards, unless it may hold the only copy of a file."""
-    work, keep = Path(tempfile.mkdtemp(prefix=".render-", dir=out)), False
-    (work / MARK).touch()
+    keep = False
+    with undisturbed():  # a folder without the mark would never be tidied up
+        work = Path(tempfile.mkdtemp(prefix=".render-", dir=out))
+        (work / MARK).touch()
     try:
         yield work
     except BaseException as e:

@@ -75,6 +75,8 @@ SETUP = """async (style) => {
     if (boxes.some((b) => b.bottom > innerHeight || b.top < 0 || b.left < 0 || b.right > innerWidth)) return "picture";
     const words = [...picture.querySelectorAll("text")].map((e) => e.getBoundingClientRect());
     if (words.some((a, i) => words.some((b, j) => j > i && a.left < b.right && b.left < a.right && a.top < b.bottom - 2 && b.top < a.bottom - 2))) return "labels";
+    const bars = [...picture.querySelectorAll(".grow")].map((e) => e.getBoundingClientRect());
+    if (words.some((a) => bars.some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom - 2))) return "labels";
     for (let size = 30; size >= 22; size -= 1) {
       line.style.fontSize = size + "px";
       if (line.getBoundingClientRect().top >= Math.max(...boxes.map((b) => b.bottom)) + 4) return moves;
@@ -219,7 +221,7 @@ def load(page, html, lines, size, scale=1.5, subtitles=True):
         if moving[start] == "picture":
             raise ValueError(f"{where}: the picture is larger than the frame. Use fewer or shorter items")
         if moving[start] == "labels":
-            raise ValueError(f"{where}: labels in the picture cover each other. Use fewer or shorter ones")
+            raise ValueError(f"{where}: labels in the picture cover each other, or a bar covers one. Use fewer or shorter ones")
         if moving[start] == "text":
             raise ValueError(f"{where}: the subtitle does not fit under the picture. Shorten it, use fewer items, or use --no-subtitles" if subtitles
                              else f"{where}: the picture leaves no room for the source. Use fewer items")
@@ -335,8 +337,7 @@ def main(argv=None):
             with folder.workplace(out) as work:
                 with chrome() as page:
                     make(page, board, jobs, versions, work / "new", not a.no_subtitles)
-                for s in (*stops, signal.SIGINT):
-                    signal.signal(s, signal.SIG_IGN)  # until the end: all videos are made, so stopping now would only say "Stopped" although they are in place
+                folder.ignore_stops()
                 folder.publish([work / "new" / name for name in made], out, work)
     except KeyboardInterrupt:
         sys.exit("Stopped")

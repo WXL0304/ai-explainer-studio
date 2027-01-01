@@ -51,7 +51,8 @@ class Studio(unittest.TestCase):
         self.assertIn("too fast", self.changed(lambda x: x.update(seconds=1))[0])
         self.assertIn("missing", self.changed(lambda x: x["say"].pop("zh"))[0])
         self.assertIn("too long", self.changed(lambda x: x["title"].update(en="A very long title " * 5))[0])
-        self.assertIn("not in the chart", self.changed(lambda x: x["title"].update(en="1 in, 4 out"))[0])
+        self.assertIn("not in the chart: 4", self.changed(lambda x: x["title"].update(en="1 in, 4 out"))[0])
+        self.assertIn("read as a minus sign", self.changed(lambda x: x["title"].update(zh="电暖器-3"))[0])
 
     def test_a_storyboard_that_cannot_be_drawn_is_refused(self):
         name, bars = {"en": "A", "zh": "B"}, lambda *values: {"type": "bars", "data": [[{"en": "A", "zh": "B"}, v] for v in values]}  # noqa: E731
@@ -115,6 +116,8 @@ class Studio(unittest.TestCase):
         chart = lambda values: {"type": "bars", "data": [[{"en": "A", "zh": "B"}, x] for x in values]}  # noqa: E731
         self.assertFalse(s.crowded(chart(values), "en", "16:9"))
         self.assertTrue(s.crowded(chart([74280012, 74280011] * 5), "en", "16:9"))
+        self.assertTrue(s.crowded(chart([30000000, 74000000] * 3), "en", "9:16"))  # the higher bar would cover the last digit
+        self.assertFalse(s.crowded(chart([3000, 7400] * 3), "en", "9:16"))
 
     def test_nothing_is_written_if_one_file_cannot_be(self):
         for edit in ({"title": {"en": "A \ud800", "zh": "B"}}, None):
@@ -267,16 +270,18 @@ class Render(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows cannot send itself Ctrl+C like this")
     def test_stopping_during_the_final_move_loses_nothing(self):
-        # Ctrl+C right after an earlier file was moved aside, after each later move, and while the hidden folder is removed.
+        # Ctrl+C right after an earlier file was moved aside, after each later move, while the hidden folder is removed, and after that.
         code = """if True:
             import os, pathlib, shutil, signal, sys
             import folder, studio
             def then_stop(real):
                 def run(*a, **k):
-                    real(*a, **k)
+                    result = real(*a, **k)
                     for s in (signal.SIGINT, signal.SIGTERM):
                         os.kill(os.getpid(), s)
+                    return result
                 return run
+            studio.outdated = then_stop(studio.outdated)
             folder.os.replace, folder.shutil.rmtree = then_stop(os.replace), then_stop(shutil.rmtree)
             studio.main()"""
         with tempfile.TemporaryDirectory() as d:
@@ -506,8 +511,18 @@ class Render(unittest.TestCase):
             board["scenes"][2]["visual"]["data"][0][0]["en"] = board["scenes"][2]["visual"]["data"][1][0]["en"] = "Conventional electric resistance heater at home"
             board["scenes"][1]["visual"]["items"] = board["scenes"][1]["visual"]["items"][:3]
             html.write_text(s.page(board, "en", "16:9"), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "scene 3: labels in the picture cover each other"):
+            with self.assertRaisesRegex(ValueError, "scene 3: labels in the picture cover each other, or a bar covers one"):
                 r.load(page, html, lines, (1280, 720), subtitles=False)
+
+            # So is a number whose end lies under the higher bar beside it. Five steps in an upright video leave room for a long subtitle.
+            name = {"en": "A", "zh": "B"}
+            board["scenes"][2]["visual"]["data"] = [[name, v] for v in (30000000, 74000000, 31000000, 75000000, 29000000, 76000000)]
+            html.write_text(s.page(board, "en", "9:16"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "scene 3: .* or a bar covers one"):
+                r.load(page, html, lines, (720, 1280), subtitles=False)
+            board["scenes"][2] = {**board["scenes"][1], "visual": {"type": "steps", "items": [name] * 5}, "say": {"en": "The long subtitle of this scene needs several lines. " * 4}}
+            html.write_text(s.page(board, "en", "9:16"), encoding="utf-8")
+            r.load(page, html, lines, (720, 1280))
 
 
 if __name__ == "__main__":

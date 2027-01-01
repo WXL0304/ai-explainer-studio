@@ -38,7 +38,7 @@ Both programs make their files in a hidden folder and move them to the output fo
 ## How it works
 
 1. The storyboard holds each scene's title, narration and visual, in every language.
-2. Checks run first: missing text, titles that do not fit, subtitles too fast to read, title numbers that are not in the chart, and facts without a source.
+2. Checks run first: missing text, titles that do not fit, subtitles too fast to read, title numbers that are not in the chart (a dash before a number counts as a minus sign, except after a Latin letter, another number or a word such as 方案, so write 煤炭 10 and not 煤炭-10), and facts without a source.
 3. Scene length comes from the narration, so the subtitles and the animation always agree.
 4. Every scene that states a fact names its source with a link, and the page shows it. A scene without facts is marked `"no_fact": true`. The check confirms that a source is given; a person still has to read it.
 5. Each language and format becomes one web page with no outside files. It respects the reduced-motion setting.
@@ -132,6 +132,7 @@ Where points were lost, and how to win them back:
 - Videos of several minutes have not been tested for speed.
 - `render.py` has not been run on Windows or macOS, or with Edge.
 - Text width is estimated, so very unusual fonts could still overflow in the web pages. `render.py` measures the drawn text and stops if labels cover each other.
+- In a video the subtitle shares the frame with the picture, so `render.py` can refuse a very long one that the web page can show. It checks every version before it makes the first video.
 - It has three kinds of visual: bars, steps and orbit.
 
 ## License

@@ -163,9 +163,12 @@ def crowded(v, lang, fmt):
         step = (w - 2 * MARGIN) / len(v["data"])
         top = max(value for _, value in v["data"])
         names = [(width(name[lang], 28, .5), 0) for name, _ in v["data"]]
-        values = [(width(shown(value), 34, .5), h * .34 * value / top) for _, value in v["data"]]  # each stands on its bar
+        values = [(width(shown(value), 34, .64), h * .34 * value / top) for _, value in v["data"]]  # each stands on its bar
+        for i, value in enumerate(values):  # a number is wider than its bar, so a higher bar beside it can cover its end; some fonts are wide
+            if width(shown(v["data"][i][1]), 34, .64) / 2 > step * .7 and any(bar[1] > value[1] + 8 for bar in values[max(i - 1, 0):i] + values[i + 1:i + 2]):
+                return True
         for row in (names, values):
-            if any(a + b > 2 * step and abs(y - z) < 34 for (a, y), (b, z) in zip(row, row[1:])) or max(row[0][0], row[-1][0]) > step + 2 * MARGIN:
+            if any(a + b > 2 * step and abs(y - z) < 46 for (a, y), (b, z) in zip(row, row[1:])) or max(row[0][0], row[-1][0]) > step + 2 * MARGIN:
                 return True  # it touches the next one, or the edge
     if v["type"] == "steps":
         box = step_box(len(v["items"]), w, h)
@@ -196,8 +199,9 @@ def check(board):
                 if crowded(s["visual"], lang, fmt):
                     out.append(f"{where}: the labels in the picture do not fit in {fmt}. Use fewer or shorter ones")
             told = {x for v in s["title"].values() for x in numbers(v)}
-            if s["visual"]["type"] == "bars" and not told <= {shown(v) for _, v in s["visual"]["data"]}:
-                out.append(f"{where}: the title uses a number that is not in the chart")
+            if s["visual"]["type"] == "bars" and (other := told - {shown(v) for _, v in s["visual"]["data"]}):
+                out.append(f"{where}: the title uses a number that is not in the chart: {', '.join(sorted(other))}"
+                           + ". The dash before it is read as a minus sign" * any(x[0] == "-" for x in other))
     return out
 
 
@@ -217,7 +221,7 @@ def visual(v, w, h, lang):
         n, tall = len(v["items"]), h > w
         for i, item in enumerate(v["items"]):
             x = cx if tall else MARGIN + (w - 2 * MARGIN) * (i + .5) / n
-            y = h * (.34 + .13 * i) if tall else cy
+            y = h * (.34 + (.13 if n < 5 else .11) * i) if tall else cy  # five are closer together, so that a video has room for its subtitle
             bw = step_box(n, w, h)
             parts.append(f'<g class="show" style="animation-delay:{.4 * i:.1f}s"><rect class="box" x="{x - bw / 2:.0f}" y="{y - 50:.0f}" width="{bw:.0f}" height="100" rx="12"/>'
                          f'<text x="{x:.0f}" y="{y + 10:.0f}" font-size="{step_size(item[lang], bw):.0f}">{escape(item[lang])}</text></g>')
@@ -314,7 +318,8 @@ def outdated(board, lang, out):
     return found
 
 
-def build(board, out):
+def build(board, out, at_last=lambda: None):
+    """Write every page and subtitle file. at_last is called when all are made, just before they are moved to the folder."""
     problems = check(board)
     if problems:
         raise ValueError("fix the storyboard first:\n  " + "\n  ".join(problems))
@@ -328,6 +333,7 @@ def build(board, out):
     with folder.workplace(out) as work:
         for name, data in files.items():
             (work / name).write_bytes(data)
+        at_last()
         folder.publish([work / name for name in files], out, work)
     return list(files)
 
@@ -343,7 +349,7 @@ def main():
         out = Path(sys.argv[2]).resolve()
         with folder.alone(out):
             folder.tidy(out)
-            made = build(board, out)
+            made = build(board, out, folder.ignore_stops)
             old = {name: why for lang in board["languages"] for name, why in outdated(board, lang, out).items()}
     except KeyboardInterrupt:
         sys.exit("Stopped")
