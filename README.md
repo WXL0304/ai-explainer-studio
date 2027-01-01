@@ -25,24 +25,36 @@ python -m unittest discover tests
 
 Open `out/video.en.16x9.html` in a browser. A finished sample is in [`examples/output`](examples/output).
 
+To make MP4 videos too, install [FFmpeg](https://ffmpeg.org/download.html) and Chrome, Chromium or Edge, then run:
+
+```
+python render.py examples/storyboard.json out
+```
+
+This writes four silent 1080p videos with burned-in subtitles. `--only en.16x9` makes one version. `--no-subtitles` leaves the narration out, so you can upload the `.srt` file separately; the sources stay in the picture. If a program is not found, set `CHROME` or `FFMPEG` to its path.
+
+Both programs make their files in a hidden folder and move them to the output folder together at the end. If a run fails or is stopped, the files that were there stay as they were; during the final move, which takes a moment, Ctrl+C is ignored and the run ends normally. `--only` changes only the files of that version; if the other format was made with other subtitles, it must be rendered too, because both share one subtitle file. Each video carries a mark in its comment field that tells which subtitles and which page it was made from. `studio.py` names the videos that are out of date, and `--only` names those that still show an earlier picture. A folder or link with the name of an output file is never replaced. If the program is killed outright (`kill -9`), a hidden `.render-` folder stays until the next run, and if that happened during the final move, old and new files can be mixed; the next run then says where the old ones are. The power going off has the same effect. After `kill -9` the hidden browser may have to be closed by hand. Two renders can run at once in different folders; a second one for the same folder is refused, and so is `studio.py` while a render runs.
+
 ## How it works
 
 1. The storyboard holds each scene's title, narration and visual, in every language.
-2. Checks run first: missing text, titles that do not fit, subtitles too fast to read, title numbers that are not in the chart, and facts without a source.
+2. Checks run first: missing text, titles that do not fit, subtitles too fast to read, title numbers that are not in the chart (a dash before a number counts as a minus sign, except after a Latin letter, another number or a word such as 方案, so write 煤炭 10 and not 煤炭-10), and facts without a source.
 3. Scene length comes from the narration, so the subtitles and the animation always agree.
 4. Every scene that states a fact names its source with a link, and the page shows it. A scene without facts is marked `"no_fact": true`. The check confirms that a source is given; a person still has to read it.
 5. Each language and format becomes one web page with no outside files. It respects the reduced-motion setting.
+6. For MP4, `render.py` never plays the animation. It sets the page to the exact time of each frame and photographs it in a hidden browser, so a slow computer gives the same video as a fast one. Frames where nothing moves are photographed once. The idea comes from [HyperFrames](https://github.com/heygen-com/hyperframes); no code was copied.
 
 ## Test results
 
-Measured on 15 December 2026, with the source check and the update time added on 22 December.
+Measured on 15 December 2026, with the source check and the update time added on 22 December and the MP4 export on 30 December.
 
 | Check | Result |
 |---|---|
 | Sample storyboard | 3 scenes became 4 animated pages and 2 subtitle files with no layout or timing problems |
-| Planted storyboard errors | 5 of 5 kinds found in the tests, including a fact without a source |
+| Planted storyboard errors | Every kind in the tests is found, such as a fact without a source, a negative length and labels that touch |
 | Sources in the sample | 3 of 3 factual scenes name one |
 | One sentence changed in both languages | All 4 pages and 2 subtitle files rebuilt in 0.1 to 0.4 seconds in five runs. This is computer time only and leaves out writing the sentence |
+| MP4 export | 4 videos at 1080p in about 70 seconds on a 4-core cloud computer. Made again on the same computer, they were the same byte for byte, also with several renders running at once in different folders. Tested on Linux only |
 | Private workflow, for comparison | A 3-shot vertical video rendered with no layout warnings, once in English and once in Chinese |
 
 <!-- self-check:start -->
@@ -96,7 +108,7 @@ Delivery, 93 of 100:
 
 | Area | Score | Reason |
 |---|---:|---|
-| Documentation | 15/15 | The README gives the commands, explains how one storyboard becomes four pages, links to a finished sample, and states that the public version has no sound or MP4 export. |
+| Documentation | 15/15 | The README gives the commands, explains how one storyboard becomes four pages, links to a finished sample, and states its limits, such as having no sound. |
 | Reproducibility | 20/20 | It needs only Python 3.10. The storyboard and its finished output are both included, and a test confirms that they still match. |
 | Testing | 20/20 | 5 of 5 automated tests passed on 22 December 2026. They build every version and confirm that four kinds of planted error are found. GitHub runs them after every change to the main version. |
 | Business value | 13/20 | 13 videos made with the 2D method are public on YouTube, published from 18 November to 17 December 2026. That earns the full 12 points for use and result. One viewer wrote that a video was useful, which earns 1 of the 4 points for feedback. The time saved has not been measured. |
@@ -115,8 +127,12 @@ Where points were lost, and how to win them back:
 
 ## Limits
 
-- This demo has no sound and does not export MP4.
-- Text width is estimated, so very unusual fonts could still overflow.
+- This demo has no sound. MP4 videos are silent.
+- Videos made on two computers can differ slightly, because fonts and browser versions differ.
+- Videos of several minutes have not been tested for speed.
+- `render.py` has not been run on Windows or macOS, or with Edge.
+- Text width is estimated, so very unusual fonts could still overflow in the web pages. `render.py` measures the drawn text and stops if labels cover each other.
+- In a video the subtitle shares the frame with the picture, so `render.py` can refuse a very long one that the web page can show. It checks every version before it makes the first video.
 - It has three kinds of visual: bars, steps and orbit.
 
 ## License
