@@ -2,8 +2,10 @@
 import contextlib
 import os
 import shutil
+import signal
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 MARK = "made-by-ai-explainer-studio"  # in every working folder, so that a cleanup never takes a folder of yours
@@ -60,6 +62,23 @@ class Unfinished(OSError):
     """Files could not be put back. The message says where they are."""
 
 
+@contextlib.contextmanager
+def undisturbed():
+    """Ctrl+C and polite requests to stop are ignored here. It takes a moment, and stopping halfway could lose files."""
+    here = threading.current_thread() is threading.main_thread()  # only there can Python change this
+    before = {}
+    try:
+        for name in ("SIGINT", "SIGTERM", "SIGHUP") if here else ():
+            if hasattr(signal, name):
+                before[name] = signal.getsignal(getattr(signal, name))
+                signal.signal(getattr(signal, name), signal.SIG_IGN)
+        yield
+    finally:
+        for name, handler in before.items():
+            signal.signal(getattr(signal, name), signal.SIG_DFL if handler is None else handler)
+
+
+@undisturbed()
 def publish(made, out, work):
     """Move finished files to the output folder. If one cannot be moved, the files that were there come back."""
     replaceable([file.name for file in made], out)
@@ -69,17 +88,18 @@ def publish(made, out, work):
     try:
         for file in made:
             target = out / file.name
+            done.append(file)  # before the first move, so that the way back knows every file that may have moved
             if target.exists():
                 os.replace(target, old / file.name)
-            done.append(file.name)
             os.replace(file, target)
     except BaseException as first:
         lost = []
-        for name in done:
+        for file in done:
+            name = file.name
             try:
                 if (old / name).exists():
                     os.replace(old / name, out / name)
-                else:
+                elif not file.exists():  # it was moved to a place where no file was before
                     (out / name).unlink(missing_ok=True)
             except OSError:
                 lost.append(name)
@@ -90,17 +110,18 @@ def publish(made, out, work):
 
 @contextlib.contextmanager
 def workplace(out):
-    """A hidden folder on the same disk, so that finished files are moved and not copied. It goes away afterwards, unless it holds the only copy of a file."""
+    """A hidden folder on the same disk, so that finished files are moved and not copied. It goes away afterwards, unless it may hold the only copy of a file."""
     work, keep = Path(tempfile.mkdtemp(prefix=".render-", dir=out)), False
     (work / MARK).touch()
     try:
         yield work
-    except Unfinished:
-        keep = True
+    except BaseException as e:
+        keep = isinstance(e, Unfinished) or any(work.glob("old/*"))
         raise
     finally:
         if not keep:
-            shutil.rmtree(work, ignore_errors=True)
+            with undisturbed():
+                shutil.rmtree(work, ignore_errors=True)
 
 
 def tidy(out):

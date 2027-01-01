@@ -345,6 +345,8 @@ def main():
             folder.tidy(out)
             made = build(board, out)
             old = {name: why for lang in board["languages"] for name, why in outdated(board, lang, out).items()}
+    except KeyboardInterrupt:
+        sys.exit("Stopped")
     except folder.Unfinished as e:
         sys.exit(f"The output folder is incomplete: {e}")
     except (OSError, ValueError, KeyError, RecursionError) as e:

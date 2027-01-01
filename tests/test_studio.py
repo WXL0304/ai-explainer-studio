@@ -265,6 +265,47 @@ class Render(unittest.TestCase):
             f.publish([w / "new" / n for n in "ab"], out, w)
             self.assertEqual(seen(), {"a": "new", "b": "new", "other": "kept"})
 
+    @unittest.skipIf(os.name == "nt", "Windows cannot send itself Ctrl+C like this")
+    def test_stopping_during_the_final_move_loses_nothing(self):
+        # Ctrl+C right after an earlier file was moved aside, after each later move, and while the hidden folder is removed.
+        code = """if True:
+            import os, pathlib, shutil, signal, sys
+            import folder, studio
+            def then_stop(real):
+                def run(*a, **k):
+                    real(*a, **k)
+                    for s in (signal.SIGINT, signal.SIGTERM):
+                        os.kill(os.getpid(), s)
+                return run
+            folder.os.replace, folder.shutil.rmtree = then_stop(os.replace), then_stop(shutil.rmtree)
+            studio.main()"""
+        with tempfile.TemporaryDirectory() as d:
+            run = lambda *a: subprocess.run([sys.executable, *a, str(ROOT / "examples" / "storyboard.json"), d], cwd=ROOT, capture_output=True, text=True)  # noqa: E731
+            self.assertEqual(run("studio.py").returncode, 0)
+            new = {p.name: p.read_bytes() for p in Path(d).iterdir()}
+            for p in Path(d).iterdir():
+                p.write_text("old")
+            r = run("-c", code)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            self.assertEqual({p.name: p.read_bytes() for p in Path(d).iterdir()}, new)
+
+    def test_an_interrupted_move_goes_back_or_keeps_the_copy(self):
+        # Even if an interruption gets through at any point of the move, the earlier files come back.
+        for when in range(4):
+            with tempfile.TemporaryDirectory() as d:
+                out, real, calls = Path(d), os.replace, []
+                (out / "a").write_text("old a"), (out / "b").write_text("old b")
+
+                def replace(a, b):
+                    real(a, b)
+                    calls.append(b)
+                    if len(calls) == when + 1:
+                        raise KeyboardInterrupt
+                with mock.patch.object(f.os, "replace", replace), self.assertRaises(KeyboardInterrupt), f.workplace(out) as w:
+                    (w / "a").write_text("new"), (w / "b").write_text("new")
+                    f.publish([w / "a", w / "b"], out, w)
+                self.assertEqual({p.name: p.read_text() for p in out.iterdir()}, {"a": "old a", "b": "old b"}, when)
+
     def test_a_folder_or_link_is_never_replaced(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "video.en.16x9.mp4").mkdir()

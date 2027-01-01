@@ -336,7 +336,7 @@ def main(argv=None):
                 with chrome() as page:
                     make(page, board, jobs, versions, work / "new", not a.no_subtitles)
                 for s in (*stops, signal.SIGINT):
-                    signal.signal(s, signal.SIG_IGN)  # from here it takes a moment, and stopping halfway would mix old and new files
+                    signal.signal(s, signal.SIG_IGN)  # until the end: all videos are made, so stopping now would only say "Stopped" although they are in place
                 folder.publish([work / "new" / name for name in made], out, work)
     except KeyboardInterrupt:
         sys.exit("Stopped")
